@@ -1,0 +1,31 @@
+:root {
+  color-scheme: dark;
+}
+
+* {
+  margin: 0;
+  padding: 0;
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background: #0a0a12;
+  overflow: hidden;
+  overscroll-behavior: none;
+  font-family: system-ui, sans-serif;
+}
+
+/* Phase 1: fixed-size canvas, CSS-centered. Responsive layout lands in phase 6. */
+#root,
+.game-canvas {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
