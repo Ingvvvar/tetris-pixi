@@ -8,6 +8,8 @@ import type { Board } from './board'
 import {
   DEFAULT_SEED,
   GRAVITY_LEVEL1_TICKS_PER_ROW,
+  LOCK_DELAY_TICKS,
+  MAX_LOCK_RESETS,
   SOFT_DROP_FACTOR,
   SPAWN_COL,
   SPAWN_TOP_ROW,
@@ -49,6 +51,48 @@ export interface ActivePiece {
   /** Bbox bottom-left corner, board coordinates (row 0 = bottom). */
   col: number
   row: number
+  /**
+   * Lock-delay ticks remaining; null until first armed. Persists (paused)
+   * while airborne. Convention (PROGRESS.md): the arming tick does not
+   * decrement, so an untouched grounded piece locks on tick G+30.
+   */
+  lockTimer: number | null
+  /** Move resets consumed (cap MAX_LOCK_RESETS); refilled only by lowestRow. */
+  lockResets: number
+  /**
+   * Lowest occupied cell row reached by DESCENT (gravity/soft drop) only —
+   * rotations and kicks never update it (SPEC §6 "свободно падает").
+   */
+  lowestRow: number
+  /** Grounded as of the last lock step — detects airborne→grounded arming. */
+  grounded: boolean
+}
+
+function minCellY(pieceId: PieceId, rotation: RotationState): number {
+  let min = Infinity
+  for (const [, y] of PIECES[pieceId].cells[rotation]) {
+    if (y < min) min = y
+  }
+  return min
+}
+
+/** A fresh active piece with pristine lock-delay state (used by spawns and tests). */
+export function makeActivePiece(
+  pieceId: PieceId,
+  rotation: RotationState,
+  col: number,
+  row: number,
+): ActivePiece {
+  return {
+    pieceId,
+    rotation,
+    col,
+    row,
+    lockTimer: null,
+    lockResets: 0,
+    lowestRow: row + minCellY(pieceId, rotation),
+    grounded: false,
+  }
 }
 
 export interface GameState {
@@ -121,7 +165,7 @@ export function spawnPiece(game: GameState): TickEvent[] {
     return [{ type: 'gameOver', reason: 'blockOut' }]
   }
   game.bag.shift()
-  game.active = { pieceId, rotation: spawnRotation, col, row }
+  game.active = makeActivePiece(pieceId, spawnRotation, col, row)
   game.gravityAcc = 0
   return [{ type: 'pieceSpawned', pieceId }]
 }
@@ -176,14 +220,46 @@ function tryMove(game: GameState, dx: number): boolean {
 /** Command outcome: a mid-tick spawn (or game over) aborts the rest of the tick. */
 type CommandOutcome = 'continue' | 'abortTick'
 
-function applyCommand(game: GameState, command: Command, events: TickEvent[]): CommandOutcome {
+/** Per-tick context: whether the lock timer was (re)armed during this tick. */
+interface TickContext {
+  timerArmed: boolean
+}
+
+function isGroundedNow(game: GameState): boolean {
+  const active = game.active
+  if (!active) return false
+  return !canPlace(game.board, active.pieceId, active.rotation, active.col, active.row - 1)
+}
+
+/**
+ * Move reset (SPEC §6): a successful move/rotate of a GROUNDED piece re-arms
+ * the timer, spending one of the 15 resets. Airborne moves are free; after
+ * exhaustion nothing re-arms (anti-stall) until lowestRow refills the budget.
+ */
+function noteMoveReset(game: GameState, groundedBefore: boolean, ctx: TickContext): void {
+  const active = game.active
+  if (!active || !groundedBefore) return
+  if (active.lockResets >= MAX_LOCK_RESETS) return
+  active.lockTimer = LOCK_DELAY_TICKS
+  active.lockResets++
+  ctx.timerArmed = true
+}
+
+function applyCommand(
+  game: GameState,
+  command: Command,
+  events: TickEvent[],
+  ctx: TickContext,
+): CommandOutcome {
   switch (command) {
     case 'moveLeft':
-      tryMove(game, -1)
+    case 'moveRight': {
+      const groundedBefore = isGroundedNow(game)
+      if (tryMove(game, command === 'moveLeft' ? -1 : 1)) {
+        noteMoveReset(game, groundedBefore, ctx)
+      }
       return 'continue'
-    case 'moveRight':
-      tryMove(game, 1)
-      return 'continue'
+    }
     case 'softDropOn':
       game.softDropping = true
       return 'continue'
@@ -204,6 +280,7 @@ function applyCommand(game: GameState, command: Command, events: TickEvent[]): C
     case 'rotateCCW': {
       const active = game.active
       if (!active) return 'continue'
+      const groundedBefore = isGroundedNow(game)
       const result = tryRotate(
         game.board,
         active.pieceId,
@@ -216,7 +293,7 @@ function applyCommand(game: GameState, command: Command, events: TickEvent[]): C
         active.rotation = result.rotation
         active.col = result.col
         active.row = result.row
-        // CP3: a successful rotation also resets the lock-delay timer here.
+        noteMoveReset(game, groundedBefore, ctx)
       }
       return 'continue'
     }
@@ -239,6 +316,47 @@ function applyGravity(game: GameState): void {
     }
     active.row--
     game.gravityAcc -= GRAVITY_LEVEL1_TICKS_PER_ROW
+    // Refill check (SPEC §6): only an honest DESCENT below the recorded
+    // minimum restores the reset budget; rotations/kicks never reach here.
+    const minRow = active.row + minCellY(active.pieceId, active.rotation)
+    if (minRow < active.lowestRow) {
+      active.lowestRow = minRow
+      active.lockResets = 0
+    }
+  }
+}
+
+/**
+ * Lock step, after gravity. Timer rules (pinned by timeline tests):
+ * - active only while grounded; paused (value kept) while airborne;
+ * - airborne→grounded transition re-arms to 30 IF resets remain — after
+ *   exhaustion the paused remainder resumes instead (anti-stall);
+ * - no decrement on the tick the timer was (re)armed;
+ * - reaching 0 locks immediately and spawns the next piece.
+ */
+function applyLockStep(game: GameState, ctx: TickContext, events: TickEvent[]): void {
+  const active = game.active
+  if (!active) return
+  if (!isGroundedNow(game)) {
+    active.grounded = false
+    return
+  }
+  const justGrounded = !active.grounded
+  active.grounded = true
+  if (justGrounded && active.lockResets < MAX_LOCK_RESETS) {
+    active.lockTimer = LOCK_DELAY_TICKS
+    return
+  }
+  if (active.lockTimer === null) {
+    // Unreachable in real flow (grounding with resets left arms above);
+    // hand-poked states land here — arm rather than decrement null.
+    active.lockTimer = LOCK_DELAY_TICKS
+    return
+  }
+  if (ctx.timerArmed) return
+  active.lockTimer--
+  if (active.lockTimer <= 0) {
+    events.push(...lockActivePiece(game))
   }
 }
 
@@ -255,11 +373,13 @@ export function tickGame(game: GameState, commands: readonly Command[]): TickEve
   if (game.status !== 'playing') return []
   game.tickCount++
   const events: TickEvent[] = []
+  const ctx: TickContext = { timerArmed: false }
   for (const command of commands) {
-    if (applyCommand(game, command, events) === 'abortTick') {
+    if (applyCommand(game, command, events, ctx) === 'abortTick') {
       return events
     }
   }
   applyGravity(game)
+  applyLockStep(game, ctx, events)
   return events
 }

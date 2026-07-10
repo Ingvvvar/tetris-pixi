@@ -34,6 +34,16 @@ export const GRAVITY_LEVEL1_TICKS_PER_ROW = 60
 /** Soft drop: gravity ×20 (SDF=20, SPEC §4). */
 export const SOFT_DROP_FACTOR = 20
 
+// --- Lock delay (SPEC §6) ---
+/**
+ * Ticks from grounding to lock (500 ms). Convention (PROGRESS.md): the
+ * grounding/re-arming tick G does not decrement, so the piece locks on tick
+ * G+30 — 31 ticks of total contact.
+ */
+export const LOCK_DELAY_TICKS = 30
+/** Move-reset budget per piece; refilled only by falling below lowestRow. */
+export const MAX_LOCK_RESETS = 15
+
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 
