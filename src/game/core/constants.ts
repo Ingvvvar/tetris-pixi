@@ -1,5 +1,7 @@
 // All gameplay constants live here (see docs/SPEC.md). No magic numbers elsewhere.
 
+import type { PieceId } from './pieces'
+
 // --- Logic timing ---
 export const LOGIC_HZ = 60
 export const TICK_MS = 1000 / LOGIC_HZ
@@ -14,8 +16,33 @@ export const BOARD_COLS = 10
 export const BOARD_ROWS = 40
 export const VISIBLE_ROWS = 20
 
+// --- Spawn (SPEC §2) ---
+export const SPAWN_COL = 3
+/**
+ * Bbox TOP row at spawn (bottom-based indexing): one row above the visible
+ * zone, so JLSTZ and O occupy rows 20-21 and I occupies row 20.
+ */
+export const SPAWN_TOP_ROW = VISIBLE_ROWS + 1
+
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 
 // --- Rendering (placeholder well, sized properly in phase 6) ---
 export const CELL_SIZE = 24
+/**
+ * Buffer rows shown (dimmed) above the visible zone. Phase 2 has no gravity,
+ * so a freshly spawned piece lives entirely in rows 20-21 and would otherwise
+ * be invisible; the final letterboxed layout is phase 6.
+ */
+export const PEEK_ROWS = 2
+
+/** Piece id → placeholder hex color (SPEC §2; final palette is the polish phase). */
+export const PIECE_COLORS: Readonly<Record<PieceId, number>> = {
+  1: 0x00e5ff, // I — cyan
+  2: 0xffd500, // O — yellow
+  3: 0xb36bff, // T — purple
+  4: 0x2eff7b, // S — green
+  5: 0xff3355, // Z — red
+  6: 0x3366ff, // J — blue
+  7: 0xff9933, // L — orange
+}

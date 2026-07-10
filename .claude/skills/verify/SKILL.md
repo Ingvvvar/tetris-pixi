@@ -25,16 +25,30 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
 
 ## Introspection (dev builds only)
 
-- `window.__GAME__` — the live core `GameState` of the SURVIVING app instance
+- `window.__GAME__` — a `{ state, debug }` pair for the SURVIVING app instance
   (set in `GameCanvas.tsx` after StrictMode's double mount settles;
   `__PIXI_APP__` may point to the destroyed twin — trust `__GAME__`).
-- `window.__PIXI_APP__` — the Pixi `Application` (set in `render/app.ts`):
-  `ticker.FPS`, `renderer.extract.base64(app.stage)` for deterministic frames.
+  - `__GAME__.state` — the live core `GameState`. NEVER a function-bearing
+    object: it must stay `structuredClone`-able. `state.board` is a
+    `Uint8Array` — read it via `Array.from(...)`, `JSON.stringify` mangles it
+    into an object.
+  - `__GAME__.debug.lockAndSpawn()` — locks the active piece where it stands
+    and spawns the next one (real core code: `lockActivePiece`). With no
+    gravity every spawn overlaps the freshly locked cells, so the FIRST call
+    already ends in block out; it THROWS after game over.
+- `window.__PIXI_APP__` — the Pixi `Application`. Since phase 2 it is set in
+  `GameCanvas.tsx` alongside `__GAME__`, so it is the surviving instance and
+  safe to trust: `ticker.FPS`, `renderer.extract.base64(app.stage)` for
+  deterministic frames. Both globals are removed on unmount (HMR re-sets them).
 - The logic tick is 60 Hz regardless of display refresh (120 Hz Macs render
   at 120 FPS with ~0.5 ticks/frame). Assert rate, not per-frame counts:
-  `__GAME__.tickCount` must grow at ~60/s of wall clock, measured over ≥2 s.
-- Determinism: core starts from `DEFAULT_SEED` (`constants.ts`), so runs are
-  reproducible; a `?seed=` URL param is planned for phase 2 (7-bag).
+  `__GAME__.state.tickCount` must grow at ~60/s of wall clock, measured over
+  ≥2 s — and it FREEZES after game over (by design).
+- Determinism: `?seed=<int>` (dev-only) pins the 7-bag sequence; absent or
+  invalid → `DEFAULT_SEED` (`constants.ts`). Golden for `DEFAULT_SEED`, first
+  bag: L T O Z I S J (ids 7 3 2 5 1 4 6) — see `bag.test.ts`.
+- Canvas since phase 2 is 280×568 CSS px (20 visible rows + 2 dimmed peek
+  rows above the well frame); on a 2× display that is 560×1136 device px.
 
 ## Drive (Playwright MCP)
 
