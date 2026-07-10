@@ -14,6 +14,7 @@ import {
 } from './constants'
 import { PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
+import { tryRotate } from './srs'
 
 /** Extended to the full menu/playing/paused/gameover machine in phase 6. */
 export type GameStatus = 'playing' | 'gameover'
@@ -200,9 +201,25 @@ function applyCommand(game: GameState, command: Command, events: TickEvent[]): C
       return 'abortTick'
     }
     case 'rotateCW':
-    case 'rotateCCW':
-      // SRS lands in CP2.
+    case 'rotateCCW': {
+      const active = game.active
+      if (!active) return 'continue'
+      const result = tryRotate(
+        game.board,
+        active.pieceId,
+        active.rotation,
+        active.col,
+        active.row,
+        command === 'rotateCW' ? 'cw' : 'ccw',
+      )
+      if (result) {
+        active.rotation = result.rotation
+        active.col = result.col
+        active.row = result.row
+        // CP3: a successful rotation also resets the lock-delay timer here.
+      }
       return 'continue'
+    }
     case 'hold':
       // Hold lands in CP4.
       return 'continue'

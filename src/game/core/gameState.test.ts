@@ -291,6 +291,36 @@ describe('commands — movement (CP1)', () => {
   })
 })
 
+describe('commands — rotation (CP2)', () => {
+  it('rotateCW/rotateCCW rotate the active piece through the command pipeline', () => {
+    const game = createGame(DEFAULT_SEED) // L in open air
+    tickGame(game, ['rotateCW'])
+    expect(game.active?.rotation).toBe(1)
+    tickGame(game, ['rotateCCW'])
+    expect(game.active?.rotation).toBe(0)
+  })
+
+  it('applies wall kicks through the command pipeline', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.active = { pieceId: 3, rotation: 1, col: -1, row: 10 } // T-R at the left wall
+    tickGame(game, ['rotateCW']) // R→2 kicks in via test 2 (+1,0)
+    expect(game.active).toMatchObject({ rotation: 2, col: 0, row: 10 })
+  })
+
+  it('keeps the piece untouched when rotation is refused', () => {
+    const game = createGame(DEFAULT_SEED)
+    // Vertical I boxed into a width-1 well (see srs.test.ts).
+    for (let row = 6; row <= 16; row++) {
+      for (let col = 0; col < 10; col++) {
+        if (col !== 4) setCell(game.board, col, row, 1)
+      }
+    }
+    game.active = { pieceId: 1, rotation: 1, col: 2, row: 9 }
+    tickGame(game, ['rotateCW'])
+    expect(game.active).toMatchObject({ pieceId: 1, rotation: 1, col: 2, row: 9 })
+  })
+})
+
 describe('gravity (level 1, integer accumulator)', () => {
   it('drops the freshly spawned piece exactly on tick 60, then every 60 ticks', () => {
     const game = createGame(DEFAULT_SEED) // L at row 19
