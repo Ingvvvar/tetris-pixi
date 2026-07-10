@@ -24,6 +24,16 @@ export const SPAWN_COL = 3
  */
 export const SPAWN_TOP_ROW = VISIBLE_ROWS + 1
 
+// --- Gravity (SPEC §4; the per-level curve arrives in phase 4) ---
+/**
+ * Integer gravity: the accumulator gains 1 unit per tick (level 1) and the
+ * piece descends one row per this many units. Integer on purpose — float
+ * 1/60 sums cross the row boundary only by rounding luck (phase 1 lesson).
+ */
+export const GRAVITY_LEVEL1_TICKS_PER_ROW = 60
+/** Soft drop: gravity ×20 (SDF=20, SPEC §4). */
+export const SOFT_DROP_FACTOR = 20
+
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 

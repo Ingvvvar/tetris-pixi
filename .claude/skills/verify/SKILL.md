@@ -32,10 +32,18 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
     object: it must stay `structuredClone`-able. `state.board` is a
     `Uint8Array` — read it via `Array.from(...)`, `JSON.stringify` mangles it
     into an object.
+  - `__GAME__.debug.enqueue(cmd)` — queues a core command (`'moveLeft'`,
+    `'moveRight'`, `'rotateCW'`, `'rotateCCW'`, `'softDropOn'`,
+    `'softDropOff'`, `'hardDrop'`, `'hold'`) into the same buffer real input
+    will use (phase 5); it lands in the first tick of the next ticking frame.
+    Queue a sequence, wait ≥1 frame, then read `__GAME__.state`.
   - `__GAME__.debug.lockAndSpawn()` — locks the active piece where it stands
-    and spawns the next one (real core code: `lockActivePiece`). With no
-    gravity every spawn overlaps the freshly locked cells, so the FIRST call
-    already ends in block out; it THROWS after game over.
+    and spawns the next one (real core code: `lockActivePiece`). Still useful
+    since phase 3: hard drop can't lock inside the buffer zone (rows 20+),
+    this can (until phase 4's lock out). THROWS after game over.
+  - Since phase 3 pieces FALL (level 1: one row per 60 ticks, soft drop ×20)
+    — screenshots of the active piece are time-sensitive; assert state, not
+    pixels, for positions.
 - `window.__PIXI_APP__` — the Pixi `Application`. Since phase 2 it is set in
   `GameCanvas.tsx` alongside `__GAME__`, so it is the surviving instance and
   safe to trust: `ticker.FPS`, `renderer.extract.base64(app.stage)` for

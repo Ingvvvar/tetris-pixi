@@ -1,20 +1,45 @@
 // Core game state (CLAUDE.md rule 1): pure logic, no Pixi/React/DOM.
-// Phase 2: board, 7-bag, spawn, block out. Movement and gravity are phase 3.
+// Phase 3 CP1: commands, movement, integer gravity, soft/hard drop.
+// SRS rotation is CP2, lock delay is CP3, hold/queue are CP4.
 
 import { refillBag } from './bag'
 import { canPlace, createBoard, lockPiece } from './board'
 import type { Board } from './board'
-import { DEFAULT_SEED, SPAWN_COL, SPAWN_TOP_ROW } from './constants'
+import {
+  DEFAULT_SEED,
+  GRAVITY_LEVEL1_TICKS_PER_ROW,
+  SOFT_DROP_FACTOR,
+  SPAWN_COL,
+  SPAWN_TOP_ROW,
+} from './constants'
 import { PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 
 /** Extended to the full menu/playing/paused/gameover machine in phase 6. */
 export type GameStatus = 'playing' | 'gameover'
 
+/**
+ * Input commands consumed by the tick (SPEC §9): core never sees keys or
+ * gestures. DAS/ARR lives in the phase 5 input layer, which will EMIT
+ * repeated move commands; in phase 3 commands come from tests and the
+ * dev debug hook only.
+ */
+export type Command =
+  | 'moveLeft'
+  | 'moveRight'
+  | 'rotateCW'
+  | 'rotateCCW'
+  | 'softDropOn'
+  | 'softDropOff'
+  | 'hardDrop'
+  | 'hold'
+
 /** Events emitted by state changes; the discriminated union grows in later phases. */
 export type TickEvent =
   | { type: 'statusChanged'; status: GameStatus }
   | { type: 'pieceSpawned'; pieceId: PieceId }
+  | { type: 'pieceLocked'; pieceId: PieceId }
+  | { type: 'hardDropped'; rows: number }
   | { type: 'gameOver'; reason: 'blockOut' }
 
 export interface ActivePiece {
@@ -34,6 +59,15 @@ export interface GameState {
   active: ActivePiece | null
   /** Remaining pieces of the current 7-bag, drawn from index 0. */
   bag: PieceId[]
+  /** Held soft-drop state (softDropOn/softDropOff commands); survives spawns. */
+  softDropping: boolean
+  /**
+   * Integer gravity accumulator: +1 unit per tick (×SOFT_DROP_FACTOR while
+   * soft-dropping); one row per GRAVITY_LEVEL1_TICKS_PER_ROW units. Reset on
+   * every spawn and whenever the descent is blocked — resting must never
+   * bank a backlog that would teleport the piece off a ledge.
+   */
+  gravityAcc: number
 }
 
 /** Spawn anchor (SPEC §2): bbox left edge at column 3, top row at row 21. */
@@ -49,9 +83,11 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
     board: createBoard(),
     active: null,
     bag: [],
+    softDropping: false,
+    gravityAcc: 0,
   }
   // The first spawn's event is dropped: nothing subscribes before createGame
-  // returns; the phase 2 render reads the state directly.
+  // returns; the render reads the state directly.
   spawnPiece(game)
   return game
 }
@@ -85,13 +121,14 @@ export function spawnPiece(game: GameState): TickEvent[] {
   }
   game.bag.shift()
   game.active = { pieceId, rotation: spawnRotation, col, row }
+  game.gravityAcc = 0
   return [{ type: 'pieceSpawned', pieceId }]
 }
 
 /**
- * Writes the active piece into the stack and spawns the next one. In phase 2
- * pieces never move, so this is reachable only from tests and the dev debug
- * hook; phases 3-4 wire it to gravity, lock delay and hard drop.
+ * Writes the active piece into the stack and spawns the next one. Reachable
+ * from the hardDrop command, tests and the dev debug hook; CP3 adds the
+ * gravity path (lock delay expiry).
  */
 export function lockActivePiece(game: GameState): TickEvent[] {
   if (game.status !== 'playing') {
@@ -103,13 +140,109 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   const { pieceId, rotation, col, row } = game.active
   lockPiece(game.board, pieceId, rotation, col, row)
   game.active = null
-  return spawnPiece(game)
+  return [{ type: 'pieceLocked', pieceId }, ...spawnPiece(game)]
 }
 
-/** Advances one 60 Hz logic tick. Mutates the state; returns emitted events. */
-export function tickGame(game: GameState): TickEvent[] {
+/**
+ * The landing row of the active piece (its hard-drop position). Pure and
+ * derived (SPEC §4): never stored in the state; the ghost render (CP4) and
+ * hardDrop both use it.
+ */
+export function dropRow(game: GameState): number {
+  const active = game.active
+  if (!active) {
+    throw new Error('dropRow: no active piece')
+  }
+  let row = active.row
+  while (canPlace(game.board, active.pieceId, active.rotation, active.col, row - 1)) {
+    row--
+  }
+  return row
+}
+
+function tryMove(game: GameState, dx: number): boolean {
+  const active = game.active
+  if (!active) return false
+  // Judged by cells only: anchors may legally sit outside the field
+  // (e.g. vertical I hugging the left wall at anchor col −2) — never clamp.
+  if (!canPlace(game.board, active.pieceId, active.rotation, active.col + dx, active.row)) {
+    return false
+  }
+  active.col += dx
+  return true
+}
+
+/** Command outcome: a mid-tick spawn (or game over) aborts the rest of the tick. */
+type CommandOutcome = 'continue' | 'abortTick'
+
+function applyCommand(game: GameState, command: Command, events: TickEvent[]): CommandOutcome {
+  switch (command) {
+    case 'moveLeft':
+      tryMove(game, -1)
+      return 'continue'
+    case 'moveRight':
+      tryMove(game, 1)
+      return 'continue'
+    case 'softDropOn':
+      game.softDropping = true
+      return 'continue'
+    case 'softDropOff':
+      game.softDropping = false
+      return 'continue'
+    case 'hardDrop': {
+      const active = game.active
+      if (!active) return 'continue'
+      const targetRow = dropRow(game)
+      events.push({ type: 'hardDropped', rows: active.row - targetRow })
+      active.row = targetRow
+      // Immediate lock, bypassing lock delay (SPEC §6).
+      events.push(...lockActivePiece(game))
+      return 'abortTick'
+    }
+    case 'rotateCW':
+    case 'rotateCCW':
+      // SRS lands in CP2.
+      return 'continue'
+    case 'hold':
+      // Hold lands in CP4.
+      return 'continue'
+  }
+}
+
+function applyGravity(game: GameState): void {
+  const active = game.active
+  if (!active) return
+  game.gravityAcc += game.softDropping ? SOFT_DROP_FACTOR : 1
+  // Row-by-row with a collision check per row (SPEC §4); multiple rows per
+  // tick are legal under the high gravity of phase 4.
+  while (game.gravityAcc >= GRAVITY_LEVEL1_TICKS_PER_ROW) {
+    if (!canPlace(game.board, active.pieceId, active.rotation, active.col, active.row - 1)) {
+      game.gravityAcc = 0
+      return
+    }
+    active.row--
+    game.gravityAcc -= GRAVITY_LEVEL1_TICKS_PER_ROW
+  }
+}
+
+/**
+ * Advances one 60 Hz logic tick. Pipeline (fixed order): commands in array
+ * order, then gravity; the CP3 lock step slots in after gravity. Any spawn
+ * or game over mid-tick aborts the remainder — leftover commands are
+ * dropped (a fresh piece must not inherit the old piece's input tail) and
+ * the fresh piece feels gravity starting from the NEXT tick (documented
+ * 1-tick deviation from SPEC §2).
+ */
+export function tickGame(game: GameState, commands: readonly Command[]): TickEvent[] {
   // Full freeze after game over: the render loop keeps calling, nothing moves.
   if (game.status !== 'playing') return []
   game.tickCount++
-  return []
+  const events: TickEvent[] = []
+  for (const command of commands) {
+    if (applyCommand(game, command, events) === 'abortTick') {
+      return events
+    }
+  }
+  applyGravity(game)
+  return events
 }

@@ -15,6 +15,7 @@ import {
   createGame,
   lockActivePiece,
   tickGame,
+  type Command,
   type GameState,
   type TickEvent,
 } from '../core/gameState'
@@ -38,6 +39,8 @@ const PEEK_ALPHA = 0.45
 export interface GameDebug {
   /** Locks the active piece where it stands and spawns the next one. */
   lockAndSpawn(): TickEvent[]
+  /** Queues a command for the next ticking frame (same path as real input). */
+  enqueue(command: Command): void
 }
 
 export interface GameApp {
@@ -121,14 +124,18 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
   app.stage.addChild(scene)
   redrawPieces(piecesLayer, game)
 
-  // Fixed-tick loop with an accumulator (core/loop.ts); render will
-  // interpolate with alpha once there is a falling piece (phase 3).
+  // Fixed-tick loop with an accumulator (core/loop.ts). Commands buffer up
+  // between frames (input layer in phase 5, debug.enqueue until then) and
+  // drain into the FIRST tick of a frame that actually ticks — a 0-tick
+  // frame (common on 120 Hz displays) must not drop buffered input.
   let accumulatorMs = 0
+  const pendingCommands: Command[] = []
   const gameLoop = (ticker: Ticker): void => {
     const frame = advanceFrame(accumulatorMs, ticker.deltaMS)
     accumulatorMs = frame.accumulatorMs
     for (let i = 0; i < frame.ticks; i++) {
-      tickGame(game)
+      const commands = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
+      tickGame(game, commands)
     }
     redrawPieces(piecesLayer, game)
   }
@@ -144,9 +151,16 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
   }
 
   if (import.meta.env.DEV) {
-    // Drives the real core (lockActivePiece → spawnPiece) so e2e verification
-    // can build a stack and reach block out without gravity or input.
-    gameApp.debug = { lockAndSpawn: () => lockActivePiece(game) }
+    // Drives the real core so e2e verification can play without the phase 5
+    // input layer: enqueue() feeds the same buffer real input will use;
+    // lockAndSpawn() locks in place (the only way to lock inside the buffer
+    // zone until phase 4's lock out).
+    gameApp.debug = {
+      lockAndSpawn: () => lockActivePiece(game),
+      enqueue: (command) => {
+        pendingCommands.push(command)
+      },
+    }
   }
 
   return gameApp
