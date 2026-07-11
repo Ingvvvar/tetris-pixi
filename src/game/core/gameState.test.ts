@@ -134,9 +134,11 @@ describe('createGame (phase 2: board, bag, first spawn)', () => {
     const game = createGame(DEFAULT_SEED)
     expect(game.status).toBe('playing')
     expect(game.board.every((cell) => cell === 0)).toBe(true)
-    // First bag for the default seed (bag.test.ts golden): [7,3,2,5,1,4,6].
+    // First bag for the default seed (bag.test.ts golden): [7,3,2,5,1,4,6] —
+    // 7 becomes active, the preview queue holds the next 5, the bag keeps 1.
     expect(game.active).toMatchObject({ pieceId: 7, rotation: 0, ...spawnAnchor(7) })
-    expect(game.bag).toEqual([3, 2, 5, 1, 4, 6])
+    expect(game.queue).toEqual([3, 2, 5, 1, 4])
+    expect(game.bag).toEqual([6])
   })
 
   it('defaults to DEFAULT_SEED when called without a seed', () => {
@@ -148,9 +150,11 @@ describe('createGame (phase 2: board, bag, first spawn)', () => {
     const b = createGame(SEED)
     setCell(a.board, 0, 0, 5)
     a.bag.pop()
+    a.queue.pop()
     if (a.active) a.active.col = 9
     expect(b.board.every((cell) => cell === 0)).toBe(true)
-    expect(b.bag).toHaveLength(6)
+    expect(b.queue).toHaveLength(5)
+    expect(b.bag).toHaveLength(1)
     expect(b.active?.col).toBe(SPAWN_COL)
   })
 })
@@ -185,12 +189,14 @@ describe('spawnPiece', () => {
     setCell(game.board, 4, 21, 1)
     const before = structuredClone(game.board)
     const bagBefore = [...game.bag]
+    const queueBefore = [...game.queue]
     const events = spawnPiece(game)
     expect(events).toEqual([{ type: 'gameOver', reason: 'blockOut' }])
     expect(game.status).toBe('gameover')
     expect(game.active).toBeNull()
     expect(game.board).toEqual(before)
-    // The blocked piece never entered play: it is not consumed from the bag.
+    // The blocked piece never entered play: neither queue nor bag consumed.
+    expect(game.queue).toEqual(queueBefore)
     expect(game.bag).toEqual(bagBefore)
   })
 
@@ -229,9 +235,10 @@ describe('lockActivePiece', () => {
     expect(getCell(game.board, 1, 1)).toBe(7)
     expect(getCell(game.board, 2, 1)).toBe(7)
     expect(getCell(game.board, 2, 2)).toBe(7)
-    // The next piece (T) is live at its spawn anchor and the bag advanced.
+    // The next piece (T) is live at its spawn anchor and the queue advanced.
     expect(game.active).toMatchObject({ pieceId: 3, rotation: 0, ...spawnAnchor(3) })
-    expect(game.bag).toEqual([2, 5, 1, 4, 6])
+    expect(game.queue).toEqual([2, 5, 1, 4, 6])
+    expect(game.bag).toEqual([])
   })
 
   it('locks the active piece into the stack and spawns the next one', () => {
@@ -484,6 +491,223 @@ describe('dropRow (CP1)', () => {
     const game = createGame(DEFAULT_SEED)
     game.active = null
     expect(() => dropRow(game)).toThrow()
+  })
+
+  it('equals the current row when the piece is grounded', () => {
+    expect(dropRow(restingT())).toBe(10)
+  })
+})
+
+describe('hold (CP4, SPEC §3)', () => {
+  it('holds into an empty slot: the queue head comes out, the tick aborts', () => {
+    const game = createGame(DEFAULT_SEED) // L active, queue [3,2,5,1,4], bag [6]
+    const events = tickGame(game, ['hold'])
+    expect(events).toEqual([
+      { type: 'pieceHeld', pieceId: 7 },
+      { type: 'pieceSpawned', pieceId: 3 },
+    ])
+    expect(game.hold).toBe(7)
+    expect(game.holdUsed).toBe(true)
+    expect(game.active).toMatchObject({ pieceId: 3, rotation: 0, ...spawnAnchor(3) })
+    expect(game.queue).toEqual([2, 5, 1, 4, 6])
+    expect(game.bag).toEqual([])
+  })
+
+  it('swap: the held piece returns at the spawn anchor in spawn orientation', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['hold']) // L → slot, T comes out
+    tickGame(game, ['hardDrop']) // T locks; holdUsed resets; O (2) spawns
+    expect(game.active?.pieceId).toBe(2)
+    tickGame(game, ['rotateCW']) // rotation/position must NOT transfer back
+    const events = tickGame(game, ['hold']) // O ↔ L
+    expect(events).toEqual([
+      { type: 'pieceHeld', pieceId: 2 },
+      { type: 'pieceSpawned', pieceId: 7 },
+    ])
+    expect(game.hold).toBe(2)
+    expect(game.active).toMatchObject({ pieceId: 7, rotation: 0, ...spawnAnchor(7) })
+  })
+
+  it('allows one hold per piece: the second hold command is ignored', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['hold'])
+    const frozen = structuredClone(game.active)
+    const events = tickGame(game, ['hold'])
+    expect(events.some((e) => e.type === 'pieceHeld')).toBe(false)
+    expect(game.active).toMatchObject({ pieceId: frozen?.pieceId ?? -1 })
+    expect(game.hold).toBe(7)
+  })
+
+  it('hold block out: the game ends and neither slot nor queue is consumed', () => {
+    const game = createGame(DEFAULT_SEED)
+    setCell(game.board, 4, 21, 1) // obstructs T's spawn cell; L's cells are free of it
+    const queueBefore = [...game.queue]
+    const events = tickGame(game, ['hold'])
+    expect(events).toEqual([{ type: 'gameOver', reason: 'blockOut' }])
+    expect(game.status).toBe('gameover')
+    expect(game.hold).toBeNull() // the swap never happened
+    expect(game.holdUsed).toBe(false)
+    expect(game.queue).toEqual(queueBefore)
+  })
+
+  it('aborts the rest of the tick: [hold, hardDrop] drops the hardDrop', () => {
+    const game = createGame(DEFAULT_SEED)
+    const events = tickGame(game, ['hold', 'hardDrop'])
+    expect(events.some((e) => e.type === 'hardDropped')).toBe(false)
+    expect(game.active).toMatchObject({ pieceId: 3, ...spawnAnchor(3) }) // alive, not locked
+  })
+
+  it('the piece spawned by hold starts with pristine lock-delay state', () => {
+    const game = restingT()
+    runWithCommands(game, 5, { 5: ['moveLeft'] }) // grounded reset: resets 1, timer 30
+    expect(game.active?.lockResets).toBe(1)
+    tickGame(game, ['hold'])
+    expect(game.active).toMatchObject({
+      row: 19, lockTimer: null, lockResets: 0, grounded: false,
+    })
+  })
+})
+
+describe('preview queue (CP4, SPEC §3)', () => {
+  it('keeps exactly 5 pieces through 21 spawns with spread hard drops and holds', () => {
+    const game = createGame(DEFAULT_SEED)
+    for (let i = 0; i < 21; i++) {
+      expect(game.status, `piece ${i}`).toBe('playing') // anti-vacuous
+      expect(game.queue, `piece ${i}`).toHaveLength(5)
+      if (i % 5 === 0) {
+        tickGame(game, ['hold'])
+        expect(game.queue).toHaveLength(5)
+      }
+      // Spread across the columns so 21 pieces stay ~8 rows high (no block out).
+      const moves: Command[] =
+        i % 3 === 0
+          ? ['moveLeft', 'moveLeft', 'moveLeft', 'moveLeft']
+          : i % 3 === 1
+            ? ['moveRight', 'moveRight', 'moveRight', 'moveRight']
+            : []
+      tickGame(game, [...moves, 'hardDrop'])
+      expect(game.queue, `piece ${i} after lock`).toHaveLength(5)
+    }
+    expect(game.status).toBe('playing')
+  })
+})
+
+describe('soft drop flag across spawns (CP4 pin)', () => {
+  it('softDropping survives a lock+spawn: the next piece falls at ×20 immediately', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['softDropOn', 'hardDrop']) // tick 1: flag set, then lock+spawn aborts
+    expect(game.softDropping).toBe(true)
+    tickN(game, 2) // ticks 2-3: acc 20, 40
+    expect(game.active?.row).toBe(19)
+    tickN(game, 1) // tick 4: acc 60 → the fresh piece falls at soft speed
+    expect(game.active?.row).toBe(18)
+  })
+})
+
+// --- Full determinism test (SPEC §13 phase 3) ---
+
+interface ScriptEntry {
+  tick: number
+  commands: Command[]
+}
+
+/**
+ * Scripted runner: commands are keyed by ABSOLUTE tick number (tick N =
+ * the N-th tickGame call, 1-based), so frame slicing cannot shift them.
+ * Collects a journal of {tick, events} — concatenated events would be blind
+ * to a same-events-different-tick divergence.
+ */
+function runScripted(
+  seed: number,
+  script: readonly ScriptEntry[],
+  totalTicks: number,
+  chunkSizes: readonly number[],
+): { state: GameState; journal: Array<{ tick: number; events: TickEvent[] }> } {
+  const byTick = new Map<number, Command[]>()
+  for (const entry of script) {
+    if (byTick.has(entry.tick)) throw new Error(`duplicate script tick ${entry.tick}`)
+    if (entry.tick < 1 || entry.tick > totalTicks) throw new Error(`tick ${entry.tick} out of range`)
+    byTick.set(entry.tick, entry.commands)
+  }
+  const game = createGame(seed)
+  const journal: Array<{ tick: number; events: TickEvent[] }> = []
+  let consumed = 0
+  let done = 0
+  for (let i = 0; done < totalTicks; i++) {
+    const chunk = Math.min(chunkSizes[i % chunkSizes.length], totalTicks - done)
+    for (let t = 0; t < chunk; t++) {
+      const tick = done + 1
+      const commands = byTick.get(tick)
+      if (commands) consumed++
+      const events = tickGame(game, commands ?? [])
+      if (events.length > 0) journal.push({ tick, events: structuredClone(events) })
+      done++
+    }
+  }
+  expect(consumed).toBe(byTick.size) // every script entry executed exactly once
+  return { state: structuredClone(game), journal }
+}
+
+/**
+ * ~1800 ticks / 12 piece windows: wall-bound moves, rotations, soft drop
+ * toggles, holds, hard drops and one natural lock-delay expiry. Windows
+ * 0-10 are drift-proof by construction: each locks its piece with a hard
+ * drop exactly at base+60 (soft drop off in the same tick, so the next
+ * piece falls slowly until its own window). Holds fire BEFORE the spread
+ * moves so the swapped-in piece is the one that gets spread. Only the last
+ * window lets the lock delay expire naturally — after it no further pieces
+ * need spreading, so its looser timing cannot pile the center up.
+ */
+function buildDeterminismScript(): ScriptEntry[] {
+  const entries: ScriptEntry[] = []
+  for (let i = 0; i < 12; i++) {
+    const base = i * 150
+    if (i % 5 === 2) entries.push({ tick: base + 3, commands: ['hold'] })
+    const dir: Command = i % 3 === 0 ? 'moveLeft' : 'moveRight'
+    if (i % 3 !== 2) {
+      for (let k = 0; k < 4; k++) entries.push({ tick: base + 5 + k * 2, commands: [dir] })
+    }
+    entries.push({ tick: base + 15, commands: ['rotateCW'] })
+    if (i % 4 === 1) entries.push({ tick: base + 17, commands: ['rotateCW', 'rotateCCW'] })
+    entries.push({ tick: base + 30, commands: ['softDropOn'] })
+    if (i < 11) {
+      entries.push({ tick: base + 60, commands: ['softDropOff', 'hardDrop'] })
+    } else {
+      // Final window: land under soft drop (≤ base+96) and let the lock
+      // delay expire naturally (≤ base+127) — the anti-vacuity anchor.
+      entries.push({ tick: base + 140, commands: ['softDropOff'] })
+    }
+  }
+  return entries
+}
+
+describe('full determinism (SPEC §13 phase 3): scripted inputs, any slicing', () => {
+  it('reaches deep-equal states AND tick-stamped event journals across three slicings', () => {
+    const script = buildDeterminismScript()
+    const TOTAL = 1800
+    const oneByOne = runScripted(DEFAULT_SEED, script, TOTAL, [1])
+    const bigFrames = runScripted(DEFAULT_SEED, script, TOTAL, [60])
+    const ragged = runScripted(DEFAULT_SEED, script, TOTAL, [1, 3, 7, 2, 13, 40])
+
+    expect(bigFrames.state).toEqual(oneByOne.state)
+    expect(ragged.state).toEqual(oneByOne.state)
+    expect(bigFrames.journal).toEqual(oneByOne.journal)
+    expect(ragged.journal).toEqual(oneByOne.journal)
+
+    // Anti-vacuity: the script must actually exercise the mechanics.
+    expect(oneByOne.state.status).toBe('playing')
+    expect(oneByOne.state.tickCount).toBe(TOTAL)
+    const allEvents = oneByOne.journal.flatMap((e) => e.events)
+    for (const type of ['pieceSpawned', 'pieceLocked', 'hardDropped', 'pieceHeld'] as const) {
+      expect(allEvents.some((e) => e.type === type), type).toBe(true)
+    }
+    // At least one lock came from a natural lock-delay expiry, not a hard drop.
+    const naturalLock = oneByOne.journal.some(
+      (e) =>
+        e.events.some((ev) => ev.type === 'pieceLocked') &&
+        !e.events.some((ev) => ev.type === 'hardDropped'),
+    )
+    expect(naturalLock).toBe(true)
   })
 })
 

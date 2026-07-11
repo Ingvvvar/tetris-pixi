@@ -10,6 +10,7 @@ import {
   GRAVITY_LEVEL1_TICKS_PER_ROW,
   LOCK_DELAY_TICKS,
   MAX_LOCK_RESETS,
+  QUEUE_LENGTH,
   SOFT_DROP_FACTOR,
   SPAWN_COL,
   SPAWN_TOP_ROW,
@@ -42,6 +43,7 @@ export type TickEvent =
   | { type: 'statusChanged'; status: GameStatus }
   | { type: 'pieceSpawned'; pieceId: PieceId }
   | { type: 'pieceLocked'; pieceId: PieceId }
+  | { type: 'pieceHeld'; pieceId: PieceId }
   | { type: 'hardDropped'; rows: number }
   | { type: 'gameOver'; reason: 'blockOut' }
 
@@ -102,8 +104,14 @@ export interface GameState {
   rngState: number
   board: Board
   active: ActivePiece | null
-  /** Remaining pieces of the current 7-bag, drawn from index 0. */
+  /** Remaining pieces of the current 7-bag; feeds the preview queue. */
   bag: PieceId[]
+  /** Preview queue (SPEC §3): always exactly QUEUE_LENGTH pieces. */
+  queue: PieceId[]
+  /** Hold slot; swapped pieces respawn in spawn orientation at the anchor. */
+  hold: PieceId | null
+  /** One hold per piece (SPEC §3): set by hold, cleared by every lock. */
+  holdUsed: boolean
   /** Held soft-drop state (softDropOn/softDropOff commands); survives spawns. */
   softDropping: boolean
   /**
@@ -128,6 +136,9 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
     board: createBoard(),
     active: null,
     bag: [],
+    queue: [],
+    hold: null,
+    holdUsed: false,
     softDropping: false,
     gravityAcc: 0,
   }
@@ -137,26 +148,25 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
   return game
 }
 
+/** Tops the preview queue up to QUEUE_LENGTH from the bag (refilling it). */
+function fillQueue(game: GameState): void {
+  while (game.queue.length < QUEUE_LENGTH) {
+    if (game.bag.length === 0) {
+      const refill = refillBag(game.rngState)
+      game.rngState = refill.state
+      game.bag = refill.bag
+    }
+    const next = game.bag.shift()
+    if (next !== undefined) game.queue.push(next)
+  }
+}
+
 /**
- * Draws the next piece from the bag (refilling it when empty) and places it
- * at the spawn anchor. Block out (SPEC §8): if the spawn overlaps the stack,
- * the game ends, the board stays untouched and the piece is not consumed.
+ * Places the GIVEN piece at its spawn anchor — the single spawn path shared
+ * by queue spawns and hold swaps. Block out (SPEC §8): the game ends, the
+ * board stays untouched; the caller must not have consumed anything yet.
  */
-export function spawnPiece(game: GameState): TickEvent[] {
-  if (game.status !== 'playing') {
-    // The post-game-over freeze is an invariant: even a stray spawn call
-    // must not touch the bag or the rng state.
-    throw new Error('spawnPiece: game is over')
-  }
-  if (game.active) {
-    throw new Error('spawnPiece: a piece is already active')
-  }
-  if (game.bag.length === 0) {
-    const refill = refillBag(game.rngState)
-    game.rngState = refill.state
-    game.bag = refill.bag
-  }
-  const pieceId = game.bag[0]
+function spawnGivenPiece(game: GameState, pieceId: PieceId): TickEvent[] {
   const spawnRotation: RotationState = 0
   const { col, row } = spawnAnchor(pieceId)
   if (!canPlace(game.board, pieceId, spawnRotation, col, row)) {
@@ -164,10 +174,32 @@ export function spawnPiece(game: GameState): TickEvent[] {
     game.active = null
     return [{ type: 'gameOver', reason: 'blockOut' }]
   }
-  game.bag.shift()
   game.active = makeActivePiece(pieceId, spawnRotation, col, row)
   game.gravityAcc = 0
   return [{ type: 'pieceSpawned', pieceId }]
+}
+
+/**
+ * Spawns the next piece from the preview queue (peek before consume: on
+ * block out neither the queue nor the bag advances).
+ */
+export function spawnPiece(game: GameState): TickEvent[] {
+  if (game.status !== 'playing') {
+    // The post-game-over freeze is an invariant: even a stray spawn call
+    // must not touch the queue, the bag or the rng state.
+    throw new Error('spawnPiece: game is over')
+  }
+  if (game.active) {
+    throw new Error('spawnPiece: a piece is already active')
+  }
+  // No-op in normal flow (the queue is kept full); fills it at createGame.
+  fillQueue(game)
+  const events = spawnGivenPiece(game, game.queue[0])
+  if (game.status === 'playing') {
+    game.queue.shift()
+    fillQueue(game)
+  }
+  return events
 }
 
 /**
@@ -185,6 +217,7 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   const { pieceId, rotation, col, row } = game.active
   lockPiece(game.board, pieceId, rotation, col, row)
   game.active = null
+  game.holdUsed = false // one hold per piece: the budget renews on lock
   return [{ type: 'pieceLocked', pieceId }, ...spawnPiece(game)]
 }
 
@@ -297,9 +330,25 @@ function applyCommand(
       }
       return 'continue'
     }
-    case 'hold':
-      // Hold lands in CP4.
-      return 'continue'
+    case 'hold': {
+      const active = game.active
+      if (!active || game.holdUsed) return 'continue'
+      const goingIn = active.pieceId
+      const comingOut = game.hold
+      game.active = null
+      // Shared spawn path: queue head when the slot is empty, else the swap.
+      const spawnEvents =
+        comingOut === null ? spawnPiece(game) : spawnGivenPiece(game, comingOut)
+      if (game.status !== 'playing') {
+        // Block out: the swap never happened — slot and queue stay untouched.
+        events.push(...spawnEvents)
+        return 'abortTick'
+      }
+      game.hold = goingIn
+      game.holdUsed = true
+      events.push({ type: 'pieceHeld', pieceId: goingIn }, ...spawnEvents)
+      return 'abortTick'
+    }
   }
 }
 

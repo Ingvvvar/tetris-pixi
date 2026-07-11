@@ -34,6 +34,10 @@ export const GRAVITY_LEVEL1_TICKS_PER_ROW = 60
 /** Soft drop: gravity ×20 (SDF=20, SPEC §4). */
 export const SOFT_DROP_FACTOR = 20
 
+// --- Preview queue (SPEC §3) ---
+/** Core always holds 5 previews; mobile render may show fewer (phase 6). */
+export const QUEUE_LENGTH = 5
+
 // --- Lock delay (SPEC §6) ---
 /**
  * Ticks from grounding to lock (500 ms). Convention (PROGRESS.md): the

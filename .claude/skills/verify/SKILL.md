@@ -44,6 +44,11 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
   - Since phase 3 pieces FALL (level 1: one row per 60 ticks, soft drop ×20)
     — screenshots of the active piece are time-sensitive; assert state, not
     pixels, for positions.
+  - Phase 3 state fields: `state.queue` (always 5 previews), `state.hold` /
+    `state.holdUsed`, `state.active.lockTimer/lockResets/lowestRow/grounded`
+    (lock delay: 30 ticks, arm tick does not decrement — lock at G+30).
+    The ghost outline renders at the hard-drop row whenever it differs from
+    the piece's row.
 - `window.__PIXI_APP__` — the Pixi `Application`. Since phase 2 it is set in
   `GameCanvas.tsx` alongside `__GAME__`, so it is the surviving instance and
   safe to trust: `ticker.FPS`, `renderer.extract.base64(app.stage)` for

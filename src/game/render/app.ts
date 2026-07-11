@@ -13,6 +13,7 @@ import {
 } from '../core/constants'
 import {
   createGame,
+  dropRow,
   lockActivePiece,
   tickGame,
   type Command,
@@ -34,6 +35,8 @@ const WELL_BORDER = 0x66e6ff
 const GRID_LINE = 0x2a3550
 /** Cells in the buffer strip are dimmed to read as "outside the visible zone". */
 const PEEK_ALPHA = 0.45
+/** Ghost piece: a translucent outline at the hard-drop landing position. */
+const GHOST_ALPHA = 0.35
 
 /** Dev-only helpers exposed for e2e verification; absent in prod builds. */
 export interface GameDebug {
@@ -81,7 +84,13 @@ function drawCell(g: Graphics, col: number, row: number, pieceId: PieceId): void
     .fill({ color: PIECE_COLORS[pieceId], alpha })
 }
 
-/** Redraws the locked stack and the active piece from the core state. */
+function drawGhostCell(g: Graphics, col: number, row: number, pieceId: PieceId): void {
+  if (row >= VISIBLE_ROWS + PEEK_ROWS) return
+  g.rect(col * CELL_SIZE + 2, boardRowToScreenY(row) + 2, CELL_SIZE - 4, CELL_SIZE - 4)
+    .stroke({ width: 1.5, color: PIECE_COLORS[pieceId], alpha: GHOST_ALPHA })
+}
+
+/** Redraws the locked stack, the ghost and the active piece from the core state. */
 function redrawPieces(g: Graphics, game: GameState): void {
   g.clear()
   for (let row = 0; row < VISIBLE_ROWS + PEEK_ROWS; row++) {
@@ -92,6 +101,13 @@ function redrawPieces(g: Graphics, game: GameState): void {
   }
   if (game.active) {
     const { pieceId, rotation, col, row } = game.active
+    // Ghost (SPEC §4): purely derived, drawn under the piece, only when apart.
+    const ghostRow = dropRow(game)
+    if (ghostRow !== row) {
+      for (const [c, r] of pieceCells(pieceId, rotation, col, ghostRow)) {
+        drawGhostCell(g, c, r, pieceId)
+      }
+    }
     for (const [c, r] of pieceCells(pieceId, rotation, col, row)) {
       drawCell(g, c, r, pieceId)
     }
