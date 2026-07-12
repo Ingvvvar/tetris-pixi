@@ -69,10 +69,15 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
 - MCP call latency (~0.5-1 s) is far coarser than the 60 Hz tick: run a whole
   timed scenario inside ONE `browser_run_code_unsafe` / `browser_evaluate`
   call, chaining `setTimeout`/polls inside it instead of separate tool calls.
-- Keyboard/touch input lands in phase 5 — document the `event.key` vs
-  `event.code` matching here once `src/game/input/` exists (pacman's trap:
-  synthetic KeyboardEvent without `code` silently does nothing for
-  code-matched keys).
+- Keyboard input (phase 5, `src/game/input/`) is keyed by **`event.code`**,
+  NOT `event.key` — a synthetic `KeyboardEvent` MUST set `code`
+  (`new KeyboardEvent('keydown', { code: 'ArrowLeft' })`), or it silently does
+  nothing (pacman's trap). Listeners are on `window`, so dispatch on `window`.
+  Codes: ArrowLeft/Right (DAS move), ArrowDown (soft), ArrowUp/KeyX (rotate CW),
+  KeyZ (rotate CCW), Space (hard drop), KeyC/ShiftLeft/ShiftRight (hold). To
+  test anti-key-repeat, fire several `keydown` with no `keyup` between — a
+  one-shot must act ONCE. `blur` / `visibilitychange` clears held keys + soft
+  drop (dispatch `new Event('blur')` on window to test the stuck-key guard).
 
 ## Check
 
@@ -80,3 +85,29 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
   errors/warnings.
 - `browser_take_screenshot` saves into the **project root** (pollutes the
   repo — move to the session scratchpad or delete afterwards).
+
+## Touch gestures — adversarial device protocol (phase 5, SPEC §9.2)
+
+DoD §13 forbids accidental hard drops, so this is NOT "played, feels ok". On
+a REAL smartphone (touch events, not mouse), deliberately attempt each failure
+mode and report PASS/FAIL per line — the goal is to make the bad thing happen,
+then confirm it doesn't:
+
+1. **Fast horizontal swipes** across the well (left↔right, quickly): piece
+   tracks column-by-column, follows the finger 1:1, no runaway to the wall,
+   no left/right chatter at column boundaries. → moves only, NO hard drop.
+2. **Diagonal drags** (down-and-sideways at ~45°): |dy| ≈ |dx|, so NOT
+   vertically dominant. → soft drop or move, NEVER hard drop.
+3. **Tap that overshoots the drag threshold** (meant as a rotate, but the
+   finger slips >0.6 cell): classified as a drag, NOT a spurious rotate; an
+   out-and-back drag returning to origin must NOT rotate on release.
+4. **Sub-floor downward twitches** (short fast flicks < 2 cells): below the
+   distance floor. → NO hard drop (a tiny still twitch may rotate as a tap;
+   a medium one <2 cells does nothing — both acceptable, hard drop is not).
+5. **Deliberate hard drop** (a decisive downward throw ≥ 2 cells, < 150 ms):
+   DOES hard drop — confirm the intended gesture still works.
+6. **Interruptions**: start a slow downward soft-drag, then trigger
+   `pointercancel` (edge-swipe nav / second finger / palm) → the piece must
+   STOP dropping (softDropOff always pairs); no stuck ×20 on the next piece.
+
+Report as a checklist against points 1-6, not as an impression.

@@ -21,6 +21,7 @@ import {
   type TickEvent,
 } from '../core/gameState'
 import { advanceFrame } from '../core/loop'
+import { createInput } from '../input'
 
 /** Logical size of the visible well in pixels. */
 export const WELL_WIDTH = BOARD_COLS * CELL_SIZE
@@ -140,18 +141,22 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
   app.stage.addChild(scene)
   redrawPieces(piecesLayer, game)
 
-  // Fixed-tick loop with an accumulator (core/loop.ts). Commands buffer up
-  // between frames (input layer in phase 5, debug.enqueue until then) and
-  // drain into the FIRST tick of a frame that actually ticks — a 0-tick
-  // frame (common on 120 Hz displays) must not drop buffered input.
+  // Input layer (phase 5): keyboard DAS/ARR + touch gestures. One-shot and
+  // touch commands land in pendingCommands (edge-latched, drained on the first
+  // ticking frame); the DAS auto-repeat advances once per logic tick.
   let accumulatorMs = 0
   const pendingCommands: Command[] = []
+  const input = createInput(app.canvas, (c) => pendingCommands.push(c), () => CELL_SIZE)
+
+  // Fixed-tick loop with an accumulator (core/loop.ts). A 0-tick frame (common
+  // on 120 Hz displays) must not drop buffered input — the buffer drains into
+  // the FIRST tick of a frame that actually ticks.
   const gameLoop = (ticker: Ticker): void => {
     const frame = advanceFrame(accumulatorMs, ticker.deltaMS)
     accumulatorMs = frame.accumulatorMs
     for (let i = 0; i < frame.ticks; i++) {
-      const commands = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
-      tickGame(game, commands)
+      const buffered = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
+      tickGame(game, [...buffered, ...input.tickDas()])
     }
     redrawPieces(piecesLayer, game)
   }
@@ -162,6 +167,7 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
     game,
     destroy: (): void => {
       app.ticker.remove(gameLoop)
+      input.destroy()
       app.destroy(true, { children: true })
     },
   }

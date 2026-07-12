@@ -65,6 +65,33 @@ export const LOCK_DELAY_TICKS = 30
 /** Move-reset budget per piece; refilled only by falling below lowestRow. */
 export const MAX_LOCK_RESETS = 15
 
+// --- Input: keyboard DAS/ARR (SPEC §9.1), in logic ticks ---
+/** Delayed Auto Shift: ticks held before auto-repeat begins (~167 ms). */
+export const DAS_TICKS = 10
+/** Auto Repeat Rate: ticks between auto-repeat steps (~33 ms). */
+export const ARR_TICKS = 2
+
+// --- Input: touch gestures (SPEC §9.2) ---
+// Fractions are of one cell (CELL_SIZE px); times in ms; velocity in cells/ms.
+// Starting values — tuned on a real device during verification (§9.2). Boundary
+// convention: comparisons are strict `<` / inclusive `>=` as noted per use.
+/** Finger travel (cells) to advance the piece one column; also the tap/drag split. */
+export const TOUCH_DRAG_STEP_FRAC = 0.6
+/** A tap must not move past this (cells). Set equal to the drag step: no dead gap. */
+export const TOUCH_TAP_MAX_MOVE_FRAC = 0.6
+/** A tap is at most this long (ms, inclusive). */
+export const TOUCH_TAP_MAX_MS = 200
+/** Hard drop requires a stroke shorter than this (ms, strict). */
+export const TOUCH_FLICK_MAX_MS = 150
+/** Hard drop requires at least this vertical speed (cells/ms, inclusive). */
+export const TOUCH_FLICK_MIN_VEL = 0.02
+/** Hard drop requires at least this downward distance (cells) — anti-twitch floor. */
+export const TOUCH_HARD_DROP_MIN_FRAC = 2
+/** Vertical gestures require |dy| >= this × |dx| (inclusive) — dominance. */
+export const TOUCH_VERT_DOMINANCE = 2
+/** Hold (swipe up) requires at least this upward distance (cells). */
+export const TOUCH_SWIPE_UP_MIN_FRAC = 2
+
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 
