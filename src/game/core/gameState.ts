@@ -3,18 +3,23 @@
 // SRS rotation is CP2, lock delay is CP3, hold/queue are CP4.
 
 import { refillBag } from './bag'
-import { canPlace, createBoard, lockPiece } from './board'
+import { canPlace, clearFullLines, createBoard, lockPiece } from './board'
 import type { Board } from './board'
 import {
   DEFAULT_SEED,
-  GRAVITY_LEVEL1_TICKS_PER_ROW,
+  GRAVITY_UNITS_PER_ROW,
+  HARD_DROP_POINTS_PER_ROW,
   LOCK_DELAY_TICKS,
   MAX_LOCK_RESETS,
   QUEUE_LENGTH,
   SOFT_DROP_FACTOR,
+  SOFT_DROP_POINTS_PER_ROW,
   SPAWN_COL,
   SPAWN_TOP_ROW,
+  VISIBLE_ROWS,
 } from './constants'
+import { gravityUnitsPerTick } from './gravity'
+import { isDifficultClear, levelForLines, lineClearScore } from './scoring'
 import { PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 import { tryRotate } from './srs'
@@ -45,7 +50,9 @@ export type TickEvent =
   | { type: 'pieceLocked'; pieceId: PieceId }
   | { type: 'pieceHeld'; pieceId: PieceId }
   | { type: 'hardDropped'; rows: number }
-  | { type: 'gameOver'; reason: 'blockOut' }
+  | { type: 'linesCleared'; rows: number[]; tetris: boolean; b2bBonus: boolean }
+  | { type: 'levelChanged'; level: number }
+  | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' }
 
 export interface ActivePiece {
   pieceId: PieceId
@@ -112,6 +119,14 @@ export interface GameState {
   hold: PieceId | null
   /** One hold per piece (SPEC §3): set by hold, cleared by every lock. */
   holdUsed: boolean
+  /** Total score (SPEC §7). */
+  score: number
+  /** Total lines cleared — drives the level. */
+  lines: number
+  /** Level: floor(lines/10)+1, unbounded; gravity clamps it at 20 (SPEC §4). */
+  level: number
+  /** True once a difficult clear (Tetris) sets up a back-to-back chain (SPEC §7). */
+  backToBack: boolean
   /** Held soft-drop state (softDropOn/softDropOff commands); survives spawns. */
   softDropping: boolean
   /**
@@ -139,6 +154,10 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
     queue: [],
     hold: null,
     holdUsed: false,
+    score: 0,
+    lines: 0,
+    level: 1,
+    backToBack: false,
     softDropping: false,
     gravityAcc: 0,
   }
@@ -218,7 +237,34 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   lockPiece(game.board, pieceId, rotation, col, row)
   game.active = null
   game.holdUsed = false // one hold per piece: the budget renews on lock
-  return [{ type: 'pieceLocked', pieceId }, ...spawnPiece(game)]
+  const events: TickEvent[] = [{ type: 'pieceLocked', pieceId }]
+
+  // Lock out (SPEC §8): judged on the ORIGINAL locked cells, BEFORE the clear
+  // shifts anything down. Entirely above the visible zone ⟺ min cell row >= 20.
+  const lockedOut = row + minCellY(pieceId, rotation) >= VISIBLE_ROWS
+
+  // Clear full rows, score with the PRE-increment level, THEN advance the level.
+  const cleared = clearFullLines(game.board)
+  if (cleared.length > 0) {
+    const difficult = isDifficultClear(cleared.length)
+    const b2bBonus = difficult && game.backToBack
+    game.score += lineClearScore(cleared.length, game.level, game.backToBack)
+    game.backToBack = difficult // Tetris arms B2B; a normal clear breaks it
+    game.lines += cleared.length
+    const newLevel = levelForLines(game.lines)
+    const leveledUp = newLevel !== game.level
+    game.level = newLevel
+    events.push({ type: 'linesCleared', rows: cleared, tetris: difficult, b2bBonus })
+    if (leveledUp) events.push({ type: 'levelChanged', level: newLevel })
+  }
+
+  if (lockedOut) {
+    game.status = 'gameover'
+    events.push({ type: 'gameOver', reason: 'lockOut' })
+    return events
+  }
+  events.push(...spawnPiece(game))
+  return events
 }
 
 /**
@@ -303,7 +349,9 @@ function applyCommand(
       const active = game.active
       if (!active) return 'continue'
       const targetRow = dropRow(game)
-      events.push({ type: 'hardDropped', rows: active.row - targetRow })
+      const droppedRows = active.row - targetRow
+      game.score += HARD_DROP_POINTS_PER_ROW * droppedRows
+      events.push({ type: 'hardDropped', rows: droppedRows })
       active.row = targetRow
       // Immediate lock, bypassing lock delay (SPEC §6).
       events.push(...lockActivePiece(game))
@@ -355,16 +403,18 @@ function applyCommand(
 function applyGravity(game: GameState): void {
   const active = game.active
   if (!active) return
-  game.gravityAcc += game.softDropping ? SOFT_DROP_FACTOR : 1
+  const rate = gravityUnitsPerTick(game.level)
+  game.gravityAcc += game.softDropping ? rate * SOFT_DROP_FACTOR : rate
   // Row-by-row with a collision check per row (SPEC §4); multiple rows per
-  // tick are legal under the high gravity of phase 4.
-  while (game.gravityAcc >= GRAVITY_LEVEL1_TICKS_PER_ROW) {
+  // tick are legal under the high gravity of phase 4 (level 14+).
+  while (game.gravityAcc >= GRAVITY_UNITS_PER_ROW) {
     if (!canPlace(game.board, active.pieceId, active.rotation, active.col, active.row - 1)) {
       game.gravityAcc = 0
       return
     }
     active.row--
-    game.gravityAcc -= GRAVITY_LEVEL1_TICKS_PER_ROW
+    game.gravityAcc -= GRAVITY_UNITS_PER_ROW
+    if (game.softDropping) game.score += SOFT_DROP_POINTS_PER_ROW // +1/row (SPEC §7)
     // Refill check (SPEC §6): only an honest DESCENT below the recorded
     // minimum restores the reset budget; rotations/kicks never reach here.
     const minRow = active.row + minCellY(active.pieceId, active.rotation)

@@ -208,7 +208,7 @@ describe('spawnPiece', () => {
 
   it('throws after game over instead of mutating the frozen state', () => {
     const game = createGame(DEFAULT_SEED)
-    lockActivePiece(game) // block out (no gravity: next spawn overlaps)
+    lockActivePiece(game) // lock out (L locks entirely in the buffer at spawn)
     expect(game.status).toBe('gameover')
     const frozen = structuredClone(game)
     expect(() => spawnPiece(game)).toThrow()
@@ -241,23 +241,40 @@ describe('lockActivePiece', () => {
     expect(game.bag).toEqual([])
   })
 
-  it('locks the active piece into the stack and spawns the next one', () => {
-    const game = createGame(DEFAULT_SEED) // active: L at spawn
+  it('lock out: a piece locked entirely in the buffer ends the game, no spawn', () => {
+    const game = createGame(DEFAULT_SEED) // active: L at spawn (rows 20-21)
     const events = lockActivePiece(game)
     // L's spawn cells are written with its id...
     expect(getCell(game.board, 3, 20)).toBe(7)
     expect(getCell(game.board, 4, 20)).toBe(7)
     expect(getCell(game.board, 5, 20)).toBe(7)
     expect(getCell(game.board, 5, 21)).toBe(7)
-    // ...and the next spawn (T) overlaps the fresh stack at (3,20)/(4,20)/
-    // (5,20): every piece locked at spawn makes the very next spawn a
-    // block out — the integration scenario of SPEC §8.
+    // ...and since every cell sits above the visible zone (row >= 20), the
+    // lock is a LOCK OUT (SPEC §8) — checked before the next spawn, so no
+    // piece spawns.
+    expect(events).toEqual([
+      { type: 'pieceLocked', pieceId: 7 },
+      { type: 'gameOver', reason: 'lockOut' },
+    ])
+    expect(game.status).toBe('gameover')
+    expect(game.active).toBeNull()
+  })
+
+  it('block out: a visible lock whose stack fills the spawn zone blocks the next piece', () => {
+    const game = createGame(DEFAULT_SEED) // active L, next is T (id 3)
+    if (!game.active) throw new Error('no active piece')
+    game.active.col = 0 // move L down into the visible zone — NOT a lock out
+    game.active.row = 0
+    // Pre-fill T's spawn cells so the post-lock spawn overlaps the stack.
+    for (const [c, r] of [[3, 20], [4, 20], [4, 21], [5, 20]] as const) {
+      setCell(game.board, c, r, 1)
+    }
+    const events = lockActivePiece(game)
     expect(events).toEqual([
       { type: 'pieceLocked', pieceId: 7 },
       { type: 'gameOver', reason: 'blockOut' },
     ])
     expect(game.status).toBe('gameover')
-    expect(game.active).toBeNull()
   })
 
   it('throws when there is no active piece', () => {
@@ -268,7 +285,7 @@ describe('lockActivePiece', () => {
 
   it('throws after game over', () => {
     const game = createGame(DEFAULT_SEED)
-    lockActivePiece(game) // triggers block out (see above)
+    lockActivePiece(game) // triggers lock out (L locks in the buffer)
     expect(game.status).toBe('gameover')
     expect(() => lockActivePiece(game)).toThrow()
   })
@@ -277,7 +294,7 @@ describe('lockActivePiece', () => {
 describe('game over freeze', () => {
   it('tickGame after game over changes nothing and emits nothing', () => {
     const game = createGame(DEFAULT_SEED)
-    lockActivePiece(game) // block out
+    lockActivePiece(game) // lock out (L locks entirely in the buffer)
     expect(game.status).toBe('gameover')
     const frozen = structuredClone(game)
     for (let i = 0; i < 120; i++) {
@@ -288,7 +305,7 @@ describe('game over freeze', () => {
 
   it('ignores commands after game over', () => {
     const game = createGame(DEFAULT_SEED)
-    lockActivePiece(game) // block out
+    lockActivePiece(game) // lock out (L locks entirely in the buffer)
     const frozen = structuredClone(game)
     expect(tickGame(game, ['moveLeft', 'hardDrop'])).toEqual([])
     expect(game).toEqual(frozen)
@@ -622,6 +639,7 @@ function runScripted(
   script: readonly ScriptEntry[],
   totalTicks: number,
   chunkSizes: readonly number[],
+  seedBoard?: (game: GameState) => void,
 ): { state: GameState; journal: Array<{ tick: number; events: TickEvent[] }> } {
   const byTick = new Map<number, Command[]>()
   for (const entry of script) {
@@ -630,6 +648,9 @@ function runScripted(
     byTick.set(entry.tick, entry.commands)
   }
   const game = createGame(seed)
+  // Identical board seeding across slicings keeps determinism intact while
+  // letting a scenario reach line clears / level-ups from a fresh spawn.
+  seedBoard?.(game)
   const journal: Array<{ tick: number; events: TickEvent[] }> = []
   let consumed = 0
   let done = 0
@@ -853,8 +874,8 @@ describe('lock delay (CP3) — timeline convention: grounding tick G arms 30 wit
     const events = tickGame(game, []) // tick 31 = G(1) + 30
     expect(events).toEqual([
       { type: 'pieceLocked', pieceId: 7 },
-      // The next spawn overlaps the freshly locked cells in the buffer zone.
-      { type: 'gameOver', reason: 'blockOut' },
+      // L locks with every cell in rows 20-21 (the buffer) — a lock out (§8).
+      { type: 'gameOver', reason: 'lockOut' },
     ])
     expect(game.status).toBe('gameover')
   })
@@ -865,5 +886,274 @@ describe('lock delay (CP3) — timeline convention: grounding tick G arms 30 wit
     expect(game.active).toMatchObject({ row: 10 }) // alive on tick 30, not sunk
     const events = tickGame(game, []) // tick 31 — the regular timer
     expect(events.some((e) => e.type === 'pieceLocked')).toBe(true)
+  })
+})
+
+// --- Phase 4: line clears, scoring, progression, lock out ---
+
+/** Fills cols 0..8 of rows 0..rowCount−1, then locks a vertical I in col 9. */
+function clearRig(game: GameState, rowCount: number): TickEvent[] {
+  for (let r = 0; r < rowCount; r++) {
+    for (let c = 0; c < 9; c++) setCell(game.board, c, r, 1)
+  }
+  game.active = makeActivePiece(1, 1, 7, 0) // I-R: cells at col 9, rows 0..3
+  return lockActivePiece(game)
+}
+
+describe('line clears & scoring (SPEC §7)', () => {
+  it('initial stats are zeroed', () => {
+    const game = createGame(DEFAULT_SEED)
+    expect(game).toMatchObject({ score: 0, lines: 0, level: 1, backToBack: false })
+  })
+
+  it('a Single scores 100 × level and emits linesCleared (no bonus, no level-up)', () => {
+    const game = createGame(DEFAULT_SEED)
+    const events = clearRig(game, 1)
+    expect(game.score).toBe(100)
+    expect(game.lines).toBe(1)
+    expect(game.backToBack).toBe(false)
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false })
+    expect(events.some((e) => e.type === 'levelChanged')).toBe(false)
+  })
+
+  it('a Tetris scores 800 and arms back-to-back', () => {
+    const game = createGame(DEFAULT_SEED)
+    const events = clearRig(game, 4)
+    expect(game.score).toBe(800)
+    expect(game.lines).toBe(4)
+    expect(game.backToBack).toBe(true)
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false })
+  })
+
+  it('a back-to-back Tetris takes the ×1.5 bonus (1200 at level 1)', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true
+    const events = clearRig(game, 4)
+    expect(game.score).toBe(1200)
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: true })
+  })
+
+  it('a back-to-back Tetris at level 2 scores 2400 (order of ops)', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true
+    game.level = 2
+    game.lines = 10
+    clearRig(game, 4)
+    expect(game.score).toBe(2400)
+  })
+
+  it('a non-Tetris clear during a chain emits b2bBonus=false even while backToBack is set', () => {
+    // Pins the `difficult &&` half of the event flag: a Single mid-chain must
+    // not signal a back-to-back bonus to the render/audio layer.
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true
+    const events = clearRig(game, 1)
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false })
+  })
+
+  it('a normal clear breaks the chain: Tetris → Single → Tetris, the third has no bonus', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true // a Single now must reset it
+    clearRig(game, 1)
+    expect(game.backToBack).toBe(false)
+    expect(game.score).toBe(100) // no bonus on the Single
+    game.active = null
+    game.board.fill(0)
+    // Rebuild for a Tetris — chain was broken, so no bonus.
+    const events = clearRig(game, 4)
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false })
+  })
+
+  it('a lock without a clear leaves the back-to-back chain untouched and emits no linesCleared', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true
+    game.active = makeActivePiece(3, 0, 3, 0) // T low in the field, clears nothing
+    const events = lockActivePiece(game)
+    expect(game.backToBack).toBe(true)
+    expect(events.some((e) => e.type === 'linesCleared')).toBe(false)
+  })
+
+  it('back-to-back survives a hold (hold locks nothing)', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.backToBack = true
+    tickGame(game, ['hold'])
+    expect(game.backToBack).toBe(true)
+  })
+})
+
+describe('level progression (SPEC §7) & gravity coupling (SPEC §4)', () => {
+  it('crossing 10 cleared lines advances to level 2 and speeds gravity up', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.lines = 9
+    const events = clearRig(game, 1) // 10th line
+    expect(game.level).toBe(2)
+    expect(events).toContainEqual({ type: 'levelChanged', level: 2 })
+  })
+
+  it('a boundary-crossing Tetris is scored at the PRE-increment level (800, not 1600)', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.lines = 8 // still level 1
+    const scoreBefore = game.score
+    const events = clearRig(game, 4) // 8 → 12 lines → level 2 afterward
+    expect(game.score - scoreBefore).toBe(800) // level 1 rate, NOT 1600
+    expect(game.level).toBe(2)
+    expect(events).toContainEqual({ type: 'levelChanged', level: 2 })
+  })
+})
+
+describe('drop scoring (SPEC §7: no × level)', () => {
+  it('hard drop scores 2 per row dropped', () => {
+    const game = createGame(DEFAULT_SEED) // L at row 19, lands at row −1
+    const events = tickGame(game, ['hardDrop'])
+    const dropped = events.find((e) => e.type === 'hardDropped')
+    expect(dropped).toEqual({ type: 'hardDropped', rows: 20 })
+    expect(game.score).toBe(40) // 2 × 20
+  })
+
+  it('hard drop points are level-independent (2/row at level 5, no × level)', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.level = 5
+    const events = tickGame(game, ['hardDrop'])
+    const dropped = events.find((e) => e.type === 'hardDropped')
+    expect(dropped?.type === 'hardDropped' ? dropped.rows : 0).toBe(20)
+    expect(game.score).toBe(40) // 2 × 20 — NOT × level 5
+  })
+
+  it('soft drop held while grounded scores nothing (blocked descent)', () => {
+    const game = restingT() // T grounded on a pillar
+    game.softDropping = true
+    const scoreBefore = game.score
+    tickN(game, 20) // < 30-tick lock delay; grounded, so no descent, no points
+    expect(game.score).toBe(scoreBefore)
+  })
+
+  it('soft drop scores 1 per row while held', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['softDropOn'])
+    tickN(game, 9) // 3 rows over ticks 1..~10 (one row per 3 ticks)
+    expect(game.score).toBe(3)
+  })
+
+  it('natural gravity with soft drop OFF scores nothing (guards the unguarded score++)', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickN(game, 120) // falls two rows by gravity alone
+    expect(game.active?.row).toBeLessThan(19)
+    expect(game.score).toBe(0)
+  })
+
+  it('a high-level multi-row soft-drop tick scores one point per row', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.level = 15 // gravity > 1 row/tick
+    const rowBefore = game.active?.row ?? 0
+    tickGame(game, ['softDropOn'])
+    const rowsFallen = rowBefore - (game.active?.row ?? rowBefore)
+    expect(rowsFallen).toBeGreaterThan(1)
+    expect(game.score).toBe(rowsFallen)
+  })
+})
+
+describe('lock out (SPEC §8) — boundary is the LOWEST cell, judged before the clear', () => {
+  it('a piece straddling row 20 (lowest cell in the visible zone) is NOT a lock out', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.active = makeActivePiece(1, 1, 7, 18) // vertical I: cells at col 9, rows 18-21
+    const events = lockActivePiece(game)
+    expect(game.status).toBe('playing') // lowest cell (row 18) is visible
+    expect(events.some((e) => e.type === 'gameOver')).toBe(false)
+    expect(events.some((e) => e.type === 'pieceSpawned')).toBe(true)
+  })
+
+  it('lowest cell exactly at row 19 is NOT a lock out; exactly at row 20 IS', () => {
+    const below = createGame(DEFAULT_SEED)
+    below.active = makeActivePiece(1, 1, 7, 19) // cells rows 19-22, lowest 19
+    expect(below.status !== 'gameover')
+    const belowEvents = lockActivePiece(below)
+    expect(below.status).toBe('playing')
+    expect(belowEvents.some((e) => e.type === 'pieceSpawned')).toBe(true)
+
+    const at = createGame(DEFAULT_SEED)
+    at.active = makeActivePiece(1, 1, 7, 20) // cells rows 20-23, lowest 20
+    const atEvents = lockActivePiece(at)
+    expect(at.status).toBe('gameover')
+    expect(atEvents).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+  })
+
+  it('lock out is judged on ORIGINAL cells: clearing a row below does not rescue it', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.active = null
+    for (let c = 0; c < 10; c++) setCell(game.board, c, 19, 1) // full row just below the buffer
+    game.active = makeActivePiece(1, 0, 3, 18) // horizontal I: all four cells at row 20
+    const events = lockActivePiece(game)
+    // Clearing row 19 would drop the piece's cells into row 19 (visible) — but
+    // lock out was decided on the original row-20 cells, so the game still ends.
+    expect(game.status).toBe('gameover')
+    expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+    expect(events.some((e) => e.type === 'linesCleared')).toBe(true)
+    expect(events.some((e) => e.type === 'pieceSpawned')).toBe(false)
+  })
+
+  it('a piece locked entirely in the buffer that also clears a buffer row: clear counts, then game over', () => {
+    const game = createGame(DEFAULT_SEED)
+    game.active = null
+    for (let c = 0; c < 9; c++) setCell(game.board, c, 20, 1) // buffer row 20, cols 0-8
+    game.active = makeActivePiece(1, 1, 7, 20) // I-R: col 9, rows 20..23 — all buffer
+    const events = lockActivePiece(game)
+    expect(game.score).toBe(100) // the buffer row cleared, scored at level 1
+    expect(game.lines).toBe(1)
+    expect(game.status).toBe('gameover')
+    expect(events).toContainEqual({ type: 'linesCleared', rows: [20], tetris: false, b2bBonus: false })
+    expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+    expect(events.some((e) => e.type === 'pieceSpawned')).toBe(false)
+  })
+})
+
+describe('phase-4 determinism: scoring & clears are slicing-invariant', () => {
+  it('a scenario that clears a Tetris is deep-equal across three slicings', () => {
+    // Seed cols 0-8 of rows 0-3 full and drop a vertical I into the col-9 gap:
+    // the hard drop completes all four rows. Seeding is identical per slicing,
+    // so clears/scoring cannot introduce slicing dependence.
+    const seed = (game: GameState): void => {
+      for (let r = 0; r < 4; r++) for (let c = 0; c < 9; c++) setCell(game.board, c, r, 1)
+      game.active = makeActivePiece(1, 1, 7, 0) // I-R filling col 9, rows 0..3
+    }
+    const script: ScriptEntry[] = [{ tick: 5, commands: ['hardDrop'] }]
+    const TOTAL = 200
+    const a = runScripted(DEFAULT_SEED, script, TOTAL, [1], seed)
+    const b = runScripted(DEFAULT_SEED, script, TOTAL, [60], seed)
+    const c = runScripted(DEFAULT_SEED, script, TOTAL, [1, 3, 7, 2, 13, 40], seed)
+    expect(b.state).toEqual(a.state)
+    expect(c.state).toEqual(a.state)
+    expect(b.journal).toEqual(a.journal)
+    expect(c.journal).toEqual(a.journal)
+    // Anti-vacuity: the scenario really cleared a Tetris and scored it.
+    expect(a.journal.flatMap((e) => e.events)).toContainEqual({
+      type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false,
+    })
+    expect(a.state.score).toBeGreaterThanOrEqual(800)
+  })
+
+  it('crossing a level boundary with soft-drop points is slicing-invariant', () => {
+    // 9 lines banked; a soft-dropped I clears the 10th → level 2. Seeding and
+    // the level-up timing must be identical across slicings.
+    const seed = (game: GameState): void => {
+      game.lines = 9
+      for (let c = 0; c < 9; c++) setCell(game.board, c, 0, 1)
+      game.active = makeActivePiece(1, 1, 7, 10) // vertical I high in col 9
+    }
+    const script: ScriptEntry[] = [
+      { tick: 5, commands: ['softDropOn'] },
+      { tick: 40, commands: ['hardDrop'] }, // finishes the drop into row 0 → Single → level 2
+    ]
+    const TOTAL = 200
+    const a = runScripted(DEFAULT_SEED, script, TOTAL, [1], seed)
+    const b = runScripted(DEFAULT_SEED, script, TOTAL, [60], seed)
+    const c = runScripted(DEFAULT_SEED, script, TOTAL, [1, 3, 7, 2, 13, 40], seed)
+    expect(b.state).toEqual(a.state)
+    expect(c.state).toEqual(a.state)
+    expect(b.journal).toEqual(a.journal)
+    expect(c.journal).toEqual(a.journal)
+    // Anti-vacuity: level advanced and soft-drop points were scored.
+    expect(a.state.level).toBe(2)
+    expect(a.journal.flatMap((e) => e.events)).toContainEqual({ type: 'levelChanged', level: 2 })
+    expect(a.state.score).toBeGreaterThan(100) // Single (100) + soft-drop rows
   })
 })

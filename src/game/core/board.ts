@@ -92,3 +92,35 @@ export function lockPiece(
     setCell(board, c, r, pieceId)
   }
 }
+
+/**
+ * Removes every full row and lets the rows above fall by naive gravity (no
+ * cascade, SPEC §7). Returns the cleared row indices bottom-up. Mutates the
+ * board; the vacated top rows are zeroed so nothing is duplicated upward.
+ */
+export function clearFullLines(board: Board): number[] {
+  const cleared: number[] = []
+  let writeRow = 0
+  for (let readRow = 0; readRow < BOARD_ROWS; readRow++) {
+    let full = true
+    for (let col = 0; col < BOARD_COLS; col++) {
+      if (board[readRow * BOARD_COLS + col] === 0) {
+        full = false
+        break
+      }
+    }
+    if (full) {
+      cleared.push(readRow)
+      continue
+    }
+    if (writeRow !== readRow) {
+      board.copyWithin(writeRow * BOARD_COLS, readRow * BOARD_COLS, (readRow + 1) * BOARD_COLS)
+    }
+    writeRow++
+  }
+  // Zero the rows vacated at the top (one per cleared row).
+  if (cleared.length > 0) {
+    board.fill(0, writeRow * BOARD_COLS, BOARD_ROWS * BOARD_COLS)
+  }
+  return cleared
+}

@@ -24,15 +24,32 @@ export const SPAWN_COL = 3
  */
 export const SPAWN_TOP_ROW = VISIBLE_ROWS + 1
 
-// --- Gravity (SPEC §4; the per-level curve arrives in phase 4) ---
+// --- Gravity (SPEC §4) ---
 /**
- * Integer gravity: the accumulator gains 1 unit per tick (level 1) and the
- * piece descends one row per this many units. Integer on purpose — float
- * 1/60 sums cross the row boundary only by rounding luck (phase 1 lesson).
+ * Integer gravity accumulator threshold: one row costs this many units. Each
+ * tick the accumulator gains gravityUnitsPerTick(level) units (×SOFT_DROP_FACTOR
+ * while soft-dropping) and the piece descends floor(acc / this) rows. Integer
+ * on purpose — a float rows/tick sum crosses the row boundary only by rounding
+ * luck (phase 1 lesson). 61440 = 1024 × 60 makes level 1 exact: rate 1024 →
+ * exactly 60 ticks/row, and soft drop → exactly 3 ticks/row.
  */
-export const GRAVITY_LEVEL1_TICKS_PER_ROW = 60
+export const GRAVITY_UNITS_PER_ROW = 61440
+/** Levels above this reuse the level-20 gravity (SPEC §4); the number keeps rising. */
+export const GRAVITY_MAX_LEVEL = 20
 /** Soft drop: gravity ×20 (SDF=20, SPEC §4). */
 export const SOFT_DROP_FACTOR = 20
+
+// --- Scoring & progression (SPEC §7) ---
+/** Base line-clear points indexed by line count (× level); Tetris is index 4. */
+export const LINE_CLEAR_BASE: readonly number[] = [0, 100, 300, 500, 800]
+/** Back-to-Back bonus as an exact ratio (×3/2 = ×1.5); Tetris base is even so it stays integer. */
+export const B2B_NUMERATOR = 3
+export const B2B_DENOMINATOR = 2
+/** Level rises by 1 every this many cleared lines (cumulative: 10, 20, 30…). */
+export const LINES_PER_LEVEL = 10
+/** Soft/hard drop points per row (SPEC §7; no × level). */
+export const SOFT_DROP_POINTS_PER_ROW = 1
+export const HARD_DROP_POINTS_PER_ROW = 2
 
 // --- Preview queue (SPEC §3) ---
 /** Core always holds 5 previews; mobile render may show fewer (phase 6). */

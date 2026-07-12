@@ -1,10 +1,35 @@
 import { describe, expect, it } from 'vitest'
 import { BOARD_COLS, BOARD_ROWS } from './constants'
-import { canPlace, createBoard, getCell, lockPiece, pieceCells, setCell } from './board'
+import {
+  canPlace,
+  clearFullLines,
+  createBoard,
+  getCell,
+  lockPiece,
+  pieceCells,
+  setCell,
+} from './board'
 
 // Board convention (fixed here, per SPEC §1: it must not leak outside core
 // helpers): row 0 is the BOTTOM row, y grows upward. Piece ids in the tests:
 // 1=I, 3=T (see pieces.ts).
+
+/** Fills an entire row with a colour id. */
+function fillRow(board: Uint8Array, row: number, id = 1): void {
+  for (let col = 0; col < BOARD_COLS; col++) setCell(board, col, row, id)
+}
+
+/** [col, row, id] triples of every non-empty cell, row-major from the bottom. */
+function nonEmptyCells(board: Uint8Array): Array<[number, number, number]> {
+  const out: Array<[number, number, number]> = []
+  for (let row = 0; row < BOARD_ROWS; row++) {
+    for (let col = 0; col < BOARD_COLS; col++) {
+      const v = getCell(board, col, row)
+      if (v !== 0) out.push([col, row, v])
+    }
+  }
+  return out
+}
 
 describe('createBoard', () => {
   it('creates an all-empty 10x40 board', () => {
@@ -163,5 +188,78 @@ describe('lockPiece', () => {
     const before = structuredClone(board)
     expect(() => lockPiece(board, 3, 0, 3, 19)).toThrow()
     expect(board).toEqual(before)
+  })
+})
+
+describe('clearFullLines (SPEC §7: naive gravity, no cascade)', () => {
+  it('returns [] and changes nothing on a board with no full row', () => {
+    const board = createBoard()
+    setCell(board, 0, 0, 1)
+    setCell(board, 5, 3, 2)
+    const before = structuredClone(board)
+    expect(clearFullLines(board)).toEqual([])
+    expect(board).toEqual(before)
+  })
+
+  it('clears one full row and shifts everything above down by one', () => {
+    const board = createBoard()
+    fillRow(board, 0, 7) // full bottom row
+    setCell(board, 4, 1, 3) // a lone cell just above it
+    setCell(board, 8, 5, 4) // and one higher up
+    expect(clearFullLines(board)).toEqual([0])
+    // The lone cells drop by one row; the cleared row is gone.
+    expect(nonEmptyCells(board)).toEqual([[4, 0, 3], [8, 4, 4]])
+  })
+
+  it('preserves gaps in rows that are not full', () => {
+    const board = createBoard()
+    fillRow(board, 2, 1)
+    // Row 3: one gap at col 6 → not full, must survive intact but shift down.
+    for (let col = 0; col < BOARD_COLS; col++) if (col !== 6) setCell(board, col, 3, 2)
+    expect(clearFullLines(board)).toEqual([2])
+    const survivors = nonEmptyCells(board)
+    // Row 3's nine cells drop to row 2, still missing col 6.
+    expect(survivors.every(([, r]) => r === 2)).toBe(true)
+    expect(survivors.map(([c]) => c)).toEqual([0, 1, 2, 3, 4, 5, 7, 8, 9])
+  })
+
+  it('clears multiple rows at once (Tetris) and returns them bottom-up', () => {
+    const board = createBoard()
+    for (const row of [0, 1, 2, 3]) fillRow(board, row, 5)
+    setCell(board, 0, 4, 6) // one cell resting on top of the four
+    expect(clearFullLines(board)).toEqual([0, 1, 2, 3])
+    expect(nonEmptyCells(board)).toEqual([[0, 0, 6]])
+  })
+
+  it('clears non-adjacent full rows and closes both gaps', () => {
+    const board = createBoard()
+    fillRow(board, 1, 1)
+    fillRow(board, 4, 1)
+    setCell(board, 3, 2, 7) // between the two cleared rows
+    setCell(board, 3, 6, 8) // above both
+    expect(clearFullLines(board)).toEqual([1, 4])
+    // Cell at row 2 drops by 1 (one cleared row below it) → row 1;
+    // cell at row 6 drops by 2 (two cleared rows below it) → row 4.
+    expect(nonEmptyCells(board)).toEqual([[3, 1, 7], [3, 4, 8]])
+  })
+
+  it('empties the vacated top rows (guards the duplicate-top-row bug)', () => {
+    const board = createBoard()
+    fillRow(board, 0, 9)
+    setCell(board, 2, BOARD_ROWS - 1, 1) // a cell in the very top row
+    clearFullLines(board)
+    // After clearing 1 row, the top row must be empty, not a copy of itself.
+    for (let col = 0; col < BOARD_COLS; col++) {
+      expect(getCell(board, col, BOARD_ROWS - 1)).toBe(0)
+    }
+    expect(getCell(board, 2, BOARD_ROWS - 2)).toBe(1) // the top cell dropped by one
+  })
+
+  it('clears a full row inside the buffer zone (rows >= 20)', () => {
+    const board = createBoard()
+    fillRow(board, 25, 3)
+    setCell(board, 7, 30, 4)
+    expect(clearFullLines(board)).toEqual([25])
+    expect(nonEmptyCells(board)).toEqual([[7, 29, 4]])
   })
 })
