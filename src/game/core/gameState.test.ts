@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { pieceCells, getCell, setCell } from './board'
-import { DEFAULT_SEED, SPAWN_COL } from './constants'
+import { DEFAULT_SEED, QUEUE_LENGTH, SPAWN_COL } from './constants'
 import { PIECE_IDS } from './pieces'
 import type { PieceId } from './pieces'
 import {
@@ -8,6 +8,8 @@ import {
   dropRow,
   lockActivePiece,
   makeActivePiece,
+  pauseGame,
+  resumeGame,
   spawnAnchor,
   spawnPiece,
   tickGame,
@@ -1155,5 +1157,175 @@ describe('phase-4 determinism: scoring & clears are slicing-invariant', () => {
     expect(a.state.level).toBe(2)
     expect(a.journal.flatMap((e) => e.events)).toContainEqual({ type: 'levelChanged', level: 2 })
     expect(a.state.score).toBeGreaterThan(100) // Single (100) + soft-drop rows
+  })
+})
+
+// --- Phase 6 CP1: pause / resume (SPEC §10) ---
+
+describe('pause / resume (phase 6 CP1, SPEC §10)', () => {
+  it('pauseGame pauses a playing session and emits exactly statusChanged(paused)', () => {
+    const game = createGame(SEED)
+    const events = pauseGame(game)
+    expect(game.status).toBe('paused')
+    expect(events).toEqual([{ type: 'statusChanged', status: 'paused' }])
+  })
+
+  it('pauseGame is a no-op on an already paused session', () => {
+    const game = createGame(SEED)
+    pauseGame(game)
+    const frozen = structuredClone(game)
+    expect(pauseGame(game)).toEqual([])
+    expect(game).toEqual(frozen)
+  })
+
+  it('pauseGame is a no-op after game over', () => {
+    const game = createGame(DEFAULT_SEED)
+    lockActivePiece(game) // lock out: the spawned piece locks entirely in the buffer
+    expect(game.status).toBe('gameover')
+    const frozen = structuredClone(game)
+    expect(pauseGame(game)).toEqual([])
+    expect(game).toEqual(frozen)
+  })
+
+  it('resumeGame resumes a paused session and emits exactly statusChanged(playing)', () => {
+    const game = createGame(SEED)
+    pauseGame(game)
+    const events = resumeGame(game)
+    expect(game.status).toBe('playing')
+    expect(events).toEqual([{ type: 'statusChanged', status: 'playing' }])
+  })
+
+  it('resumeGame is a no-op while playing', () => {
+    const game = createGame(SEED)
+    const frozen = structuredClone(game)
+    expect(resumeGame(game)).toEqual([])
+    expect(game).toEqual(frozen)
+  })
+
+  it('resumeGame never resurrects a game-over session', () => {
+    const game = createGame(DEFAULT_SEED)
+    lockActivePiece(game)
+    expect(game.status).toBe('gameover')
+    const frozen = structuredClone(game)
+    expect(resumeGame(game)).toEqual([])
+    expect(game).toEqual(frozen)
+  })
+
+  it('tickGame is fully frozen while paused: no tick count, commands ignored', () => {
+    const game = createGame(SEED)
+    tickN(game, 10)
+    pauseGame(game)
+    const frozen = structuredClone(game)
+    for (let i = 0; i < 90; i++) {
+      // hardDrop is the loudest command: if the freeze leaked, it would lock
+      // a piece and spawn the next one — deep-equal below would catch it.
+      expect(tickGame(game, ['hardDrop', 'moveLeft', 'softDropOn'])).toEqual([])
+    }
+    expect(game).toEqual(frozen)
+    expect(game.tickCount).toBe(10)
+  })
+
+  it('a pause window is invisible to determinism: state and journal match a pause-free run', () => {
+    // Journal = ONLY tickGame returns, keyed by tickCount (the phase 3
+    // runner convention). pauseGame/resumeGame returns are NOT collected:
+    // their statusChanged is pinned by the dedicated tests above, and the
+    // pause-free run has no counterpart events by construction.
+    const script: Record<number, Command[]> = {
+      5: ['moveRight'],
+      20: ['rotateCW'],
+      40: ['softDropOn'],
+      55: ['softDropOff'],
+      60: ['hardDrop'],
+      90: ['moveLeft'],
+      150: ['hardDrop'],
+    }
+    const TOTAL = 200
+    const PAUSE_AT = 70 // mid-flight of the second piece
+
+    type Journal = Array<{ tick: number; events: TickEvent[] }>
+    const runTo = (game: GameState, untilTick: number, journal: Journal): void => {
+      while (game.tickCount < untilTick) {
+        const tick = game.tickCount + 1
+        const events = tickGame(game, script[tick] ?? [])
+        if (events.length > 0) journal.push({ tick, events: structuredClone(events) })
+      }
+    }
+
+    const plain = createGame(SEED)
+    const plainJournal: Journal = []
+    runTo(plain, TOTAL, plainJournal)
+
+    const withPause = createGame(SEED)
+    const pausedJournal: Journal = []
+    runTo(withPause, PAUSE_AT, pausedJournal)
+    pauseGame(withPause)
+    for (let i = 0; i < 137; i++) {
+      // Junk commands during the frozen window must not leak into the session.
+      expect(tickGame(withPause, ['hardDrop', 'moveLeft'])).toEqual([])
+    }
+    resumeGame(withPause)
+    runTo(withPause, TOTAL, pausedJournal)
+
+    expect(withPause).toEqual(plain)
+    expect(pausedJournal).toEqual(plainJournal)
+    // Anti-vacuity: a lock happened on both sides of the pause window.
+    const lockAt = (predicate: (tick: number) => boolean): boolean =>
+      pausedJournal.some(
+        (e) => predicate(e.tick) && e.events.some((ev) => ev.type === 'pieceLocked'),
+      )
+    expect(lockAt((tick) => tick <= PAUSE_AT)).toBe(true)
+    expect(lockAt((tick) => tick > PAUSE_AT)).toBe(true)
+  })
+})
+
+// --- Phase 6 CP1: restart = createGame(freshSeed) — exhaustive freshness ---
+
+describe('createGame full freshness (phase 6: restart resets everything)', () => {
+  it('starts pristine in every field (exhaustive restart-reset contract)', () => {
+    const game = createGame(SEED)
+    // Key inventory: adding a GameState field forces this test to be revisited.
+    expect(Object.keys(game).sort()).toEqual([
+      'active',
+      'backToBack',
+      'bag',
+      'board',
+      'gravityAcc',
+      'hold',
+      'holdUsed',
+      'level',
+      'lines',
+      'queue',
+      'rngState',
+      'score',
+      'softDropping',
+      'status',
+      'tickCount',
+    ])
+    expect(game.status).toBe('playing')
+    expect(game.tickCount).toBe(0)
+    expect(game.score).toBe(0)
+    expect(game.lines).toBe(0)
+    expect(game.level).toBe(1)
+    expect(game.backToBack).toBe(false)
+    expect(game.softDropping).toBe(false)
+    expect(game.gravityAcc).toBe(0)
+    expect(game.hold).toBeNull()
+    expect(game.holdUsed).toBe(false)
+    expect(game.queue).toHaveLength(QUEUE_LENGTH)
+    // The stack is empty: the active piece is never written into the board.
+    expect([...game.board].every((cell) => cell === 0)).toBe(true)
+    // The active piece sits at its spawn anchor with pristine lock state.
+    expect(game.active).not.toBeNull()
+    if (!game.active) return
+    const anchor = spawnAnchor(game.active.pieceId)
+    expect(game.active).toEqual(
+      makeActivePiece(game.active.pieceId, 0, anchor.col, anchor.row),
+    )
+  })
+
+  it('different seeds actually change the opening deal', () => {
+    const a = createGame(1)
+    const b = createGame(2)
+    expect([a.active?.pieceId, ...a.queue]).not.toEqual([b.active?.pieceId, ...b.queue])
   })
 })

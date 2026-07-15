@@ -24,8 +24,12 @@ import { PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 import { tryRotate } from './srs'
 
-/** Extended to the full menu/playing/paused/gameover machine in phase 6. */
-export type GameStatus = 'playing' | 'gameover'
+/**
+ * Session statuses. Deliberately WITHOUT 'menu': in the menu no session
+ * exists (the orchestrator models it as `session === null`); the full UI
+ * phase lives in machine.ts as GamePhase = 'menu' | GameStatus.
+ */
+export type GameStatus = 'playing' | 'paused' | 'gameover'
 
 /**
  * Input commands consumed by the tick (SPEC §9): core never sees keys or
@@ -457,6 +461,28 @@ function applyLockStep(game: GameState, ctx: TickContext, events: TickEvent[]): 
   if (active.lockTimer <= 0) {
     events.push(...lockActivePiece(game))
   }
+}
+
+/**
+ * Pauses a running session (SPEC §10). No-op outside 'playing': pause and
+ * resume are user-triggered and may legally race a same-frame game over
+ * (unlike the programmer contracts of spawnPiece/lockActivePiece, which
+ * throw). tickGame's early return then freezes the session for free.
+ * statusChanged is emitted ONLY by pauseGame/resumeGame — the gameover
+ * transition keeps its dedicated gameOver{reason} event (deliberate
+ * asymmetry, pinned by tests; phase 7 audio subscribes to gameOver).
+ */
+export function pauseGame(game: GameState): TickEvent[] {
+  if (game.status !== 'playing') return []
+  game.status = 'paused'
+  return [{ type: 'statusChanged', status: 'paused' }]
+}
+
+/** Resumes a paused session; no-op elsewhere (never resurrects a game over). */
+export function resumeGame(game: GameState): TickEvent[] {
+  if (game.status !== 'paused') return []
+  game.status = 'playing'
+  return [{ type: 'statusChanged', status: 'playing' }]
 }
 
 /**
