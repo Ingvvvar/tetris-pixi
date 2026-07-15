@@ -92,6 +92,15 @@ export const TOUCH_VERT_DOMINANCE = 2
 /** Hold (swipe up) requires at least this upward distance (cells). */
 export const TOUCH_SWIPE_UP_MIN_FRAC = 2
 
+// --- UI sync (phase 6) ---
+/**
+ * Min interval between statsChanged bridge emissions. Held soft drop scores
+ * +1/row up to every tick at level 6+ (≈60 Hz) — a per-frame diff would
+ * re-render React at frame rate, which CLAUDE.md rule 4 forbids. Locks,
+ * clears, level-ups and phase changes force-flush past this throttle.
+ */
+export const STATS_EMIT_MIN_INTERVAL_MS = 100
+
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 

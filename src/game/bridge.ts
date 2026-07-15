@@ -2,7 +2,8 @@
 // The game emits rare events (score, level, game status); React subscribes.
 // Never push per-frame state (positions, ticks) through here.
 
-import type { GameStatus } from './core/gameState'
+import type { GamePhase } from './core/machine'
+import type { PieceId } from './core/pieces'
 
 export type Listener<T> = (payload: T) => void;
 
@@ -43,16 +44,29 @@ export function createEmitter<Events extends Record<string, unknown>>(): Emitter
   return { on, off, emit }
 }
 
-/** Events the game pushes to the React UI. Extended in later phases. */
+/**
+ * Events the game pushes to the React UI (phase 6). All are rare by nature
+ * or throttled at the source: phase/queue/hold change a few times a second
+ * at most; statsChanged is coalesced in the orchestrator (min interval +
+ * force-flush on lock/clear/level-up/phase change) so held soft drop at high
+ * gravity cannot re-render React at 60 Hz (CLAUDE.md rule 4).
+ */
 export interface GameEvents extends Record<string, unknown> {
-  statusChanged: GameStatus
+  phaseChanged: GamePhase
+  statsChanged: { score: number; lines: number; level: number }
+  queueChanged: readonly PieceId[]
+  holdChanged: { pieceId: PieceId | null; holdUsed: boolean }
 }
 
-/** Commands the React UI sends INTO the game. Extended in later phases. */
-export type GameCommand = 'start'
+/**
+ * Actions the React UI sends INTO the game. 'hold' is a core command proxy
+ * (HUD hold-slot tap, SPEC §9.2) routed through the same gated sink as the
+ * input adapters; the rest are phase-machine actions.
+ */
+export type UiAction = 'start' | 'pause' | 'resume' | 'restart' | 'quitToMenu' | 'hold'
 
 export interface UiCommands extends Record<string, unknown> {
-  command: GameCommand
+  uiAction: UiAction
 }
 
 export const commandBridge: Emitter<UiCommands> = createEmitter<UiCommands>()

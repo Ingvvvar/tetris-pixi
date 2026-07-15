@@ -1,5 +1,8 @@
-// Pixi rendering layer. Owns the Application, the fixed-tick loop and the
-// scene (well + stack + active piece). React never touches any of this directly.
+// Pixi rendering layer + phase-6 orchestrator. Owns the Application, the
+// fixed-tick loop, the scene (well + stack + active piece) and the SESSION
+// lifecycle: `session: GameState | null` is the single source of truth, the
+// UI phase is DERIVED (`null` ⟺ menu, else session.status) and never stored.
+// React never touches any of this directly — events/actions cross bridge.ts.
 
 import { Application, Container, Graphics, type Ticker } from 'pixi.js'
 import { getCell, pieceCells } from '../core/board'
@@ -9,26 +12,38 @@ import {
   CELL_SIZE,
   PEEK_ROWS,
   PIECE_COLORS,
+  STATS_EMIT_MIN_INTERVAL_MS,
   VISIBLE_ROWS,
 } from '../core/constants'
 import {
   createGame,
   dropRow,
   lockActivePiece,
+  pauseGame,
+  resumeGame,
   tickGame,
   type Command,
   type GameState,
   type TickEvent,
 } from '../core/gameState'
+import {
+  filterCommandsOnPause,
+  isCommandAllowed,
+  transitionPhase,
+  type GamePhase,
+  type PhaseAction,
+} from '../core/machine'
 import { advanceFrame } from '../core/loop'
-import { createInput } from '../input'
+import { commandBridge, gameBridge, type UiAction } from '../bridge'
+import { createInput, type SystemAction } from '../input'
+import { buildSnapshot, diffSnapshots, type UiSnapshot } from '../uiSync'
 
 /** Logical size of the visible well in pixels. */
 export const WELL_WIDTH = BOARD_COLS * CELL_SIZE
 export const WELL_HEIGHT = VISIBLE_ROWS * CELL_SIZE
 /** Height of the dimmed buffer strip drawn above the well. */
 export const PEEK_HEIGHT = PEEK_ROWS * CELL_SIZE
-/** Breathing room around the well (placeholder layout; phase 6 redoes it). */
+/** Breathing room around the well (placeholder layout; CP4 letterboxes it). */
 const MARGIN = 20
 
 const BACKGROUND = 0x0a0a12
@@ -39,19 +54,49 @@ const PEEK_ALPHA = 0.45
 /** Ghost piece: a translucent outline at the hard-drop landing position. */
 const GHOST_ALPHA = 0.35
 
+/** Tick events that force the throttled stats channel to flush immediately. */
+const STATS_IMPACT_EVENTS: ReadonlySet<TickEvent['type']> = new Set([
+  'pieceLocked',
+  'linesCleared',
+  'levelChanged',
+])
+
+/**
+ * New-session seed (SPEC §8: restart with a new seed). Math.random is legal
+ * OUTSIDE core — the ESLint determinism fence covers src/game/core only.
+ */
+function freshSeed(): number {
+  return Math.floor(Math.random() * 2 ** 31)
+}
+
+/**
+ * Module-global VALID-dispatch counter (dev diagnostics): a StrictMode ghost
+ * instance whose bridge subscription leaked past destroy() would ALSO act on
+ * a uiAction, so one emit must bump this by exactly 1.
+ */
+let globalDispatchCount = 0
+
 /** Dev-only helpers exposed for e2e verification; absent in prod builds. */
 export interface GameDebug {
   /** Locks the active piece where it stands and spawns the next one. */
   lockAndSpawn(): TickEvent[]
-  /** Queues a command for the next ticking frame (same path as real input). */
+  /** Queues a command through the SAME gated sink real input uses. */
   enqueue(command: Command): void
+  /** Emits a UiAction on the command bridge (what the React UI will send). */
+  uiAction(action: UiAction): void
+  /** Module-global valid-dispatch count — the StrictMode ghost detector. */
+  readonly dispatchCount: number
+}
+
+/** Dev handle: live state of the CURRENT session (null in menu) + debug. */
+export interface DevHook {
+  readonly state: GameState | null
+  debug: GameDebug
 }
 
 export interface GameApp {
   app: Application
-  /** Core game state (read-only for callers; the loop owns mutation). */
-  game: GameState
-  debug?: GameDebug
+  devHook?: DevHook
   destroy(): void
 }
 
@@ -116,7 +161,7 @@ function redrawPieces(g: Graphics, game: GameState): void {
 }
 
 /** Creates and initializes the Pixi application (async in v8). */
-export async function createGameApp(seed?: number): Promise<GameApp> {
+export async function createGameApp(devSeed?: number): Promise<GameApp> {
   const app = new Application()
   await app.init({
     width: WELL_WIDTH + MARGIN * 2,
@@ -127,11 +172,8 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
     autoDensity: true,
   })
 
-  // __PIXI_APP__ is exposed by GameCanvas for the SURVIVING instance only:
-  // assigning it here would race StrictMode's double mount and could leave
-  // the global pointing at the destroyed twin.
-
-  const game = createGame(seed)
+  // __PIXI_APP__/__GAME__ are exposed by GameCanvas for the SURVIVING instance
+  // only: assigning them here would race StrictMode's double mount.
 
   const scene = new Container()
   scene.position.set(MARGIN, MARGIN)
@@ -139,51 +181,182 @@ export async function createGameApp(seed?: number): Promise<GameApp> {
   const piecesLayer = new Graphics()
   scene.addChild(piecesLayer)
   app.stage.addChild(scene)
-  redrawPieces(piecesLayer, game)
 
-  // Input layer (phase 5): keyboard DAS/ARR + touch gestures. One-shot and
-  // touch commands land in pendingCommands (edge-latched, drained on the first
-  // ticking frame); the DAS auto-repeat advances once per logic tick.
+  // --- Session lifecycle (phase 6): boot lands in the menu. ---
+  let session: GameState | null = null
   let accumulatorMs = 0
   const pendingCommands: Command[] = []
-  const input = createInput(app.canvas, (c) => pendingCommands.push(c), () => CELL_SIZE)
 
-  // Fixed-tick loop with an accumulator (core/loop.ts). A 0-tick frame (common
-  // on 120 Hz displays) must not drop buffered input — the buffer drains into
-  // the FIRST tick of a frame that actually ticks.
-  const gameLoop = (ticker: Ticker): void => {
-    const frame = advanceFrame(accumulatorMs, ticker.deltaMS)
-    accumulatorMs = frame.accumulatorMs
-    for (let i = 0; i < frame.ticks; i++) {
-      const buffered = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
-      tickGame(game, [...buffered, ...input.tickDas()])
+  /** Derived UI phase — never stored (single source of truth: the session). */
+  const phase = (): GamePhase => (session === null ? 'menu' : session.status)
+
+  // --- game → React sync: per-frame diff, stats channel throttled. ---
+  let lastSent: UiSnapshot | null = null
+  let lastStatsEmitAt = Number.NEGATIVE_INFINITY
+
+  const syncToReact = (opts: { full?: boolean; forceStats?: boolean } = {}): void => {
+    const next = buildSnapshot(session)
+    const diff = diffSnapshots(opts.full === true ? null : lastSent, next)
+    if (diff.phaseChanged !== undefined) gameBridge.emit('phaseChanged', diff.phaseChanged)
+    if (diff.queueChanged !== undefined) gameBridge.emit('queueChanged', diff.queueChanged)
+    if (diff.holdChanged !== undefined) gameBridge.emit('holdChanged', diff.holdChanged)
+    let statsWithheld = false
+    if (diff.statsChanged !== undefined) {
+      const force = opts.full === true || opts.forceStats === true || diff.phaseChanged !== undefined
+      const now = performance.now()
+      if (force || now - lastStatsEmitAt >= STATS_EMIT_MIN_INTERVAL_MS) {
+        gameBridge.emit('statsChanged', diff.statsChanged)
+        lastStatsEmitAt = now
+      } else {
+        statsWithheld = true // keep the old stats in lastSent: the diff stays pending
+      }
     }
-    redrawPieces(piecesLayer, game)
+    lastSent =
+      statsWithheld && lastSent !== null
+        ? { ...next, score: lastSent.score, lines: lastSent.lines, level: lastSent.level }
+        : next
+  }
+
+  /** Shared by start and restart: reset input FIRST, then flush, then create. */
+  const startSession = (): void => {
+    input.reset()
+    pendingCommands.length = 0 // stale commands must not reach the new game's first tick
+    accumulatorMs = 0
+    session = createGame(devSeed ?? freshSeed())
+  }
+
+  const dispatch = (action: PhaseAction): void => {
+    if (transitionPhase(phase(), action) === null) return // invalid here: ignore
+    globalDispatchCount++
+    switch (action) {
+      case 'start':
+      case 'restart':
+        startSession()
+        break
+      case 'pause': {
+        if (session) {
+          // One-shots latched before the pause must not survive it (the push
+          // gate cannot cover them: they passed while still playing).
+          const kept = filterCommandsOnPause(pendingCommands)
+          pendingCommands.length = 0
+          pendingCommands.push(...kept)
+          pauseGame(session)
+        }
+        break
+      }
+      case 'resume':
+        if (session) resumeGame(session)
+        break
+      case 'quitToMenu':
+        session = null
+        input.reset()
+        pendingCommands.length = 0
+        break
+      case 'gameOver':
+        // Documenting table row only: core performs this transition itself
+        // inside tickGame; transitionPhase() above never lets it through.
+        break
+    }
+    syncToReact({ full: true }) // dispatch always emits a FULL snapshot (HMR recovery)
+  }
+
+  /** Esc/P toggle pause; Enter restarts from gameover and starts from menu. */
+  const onSystemKey = (action: SystemAction): void => {
+    if (action === 'pause') {
+      dispatch(phase() === 'paused' ? 'resume' : 'pause')
+    } else {
+      dispatch(phase() === 'menu' ? 'start' : 'restart')
+    }
+  }
+
+  /** The single gated sink: adapters AND the React hold proxy go through it. */
+  const push = (command: Command): void => {
+    if (isCommandAllowed(phase(), command)) pendingCommands.push(command)
+  }
+
+  const input = createInput(app.canvas, push, () => CELL_SIZE, onSystemKey)
+
+  const offUiAction = commandBridge.on('uiAction', (action) => {
+    if (action === 'hold') push('hold')
+    else dispatch(action)
+  })
+
+  // Autopause (SPEC §10): its own listeners, deliberately separate from the
+  // phase-5 input hygiene in keyboard.ts/touch.ts (they clear INPUT state,
+  // this changes the PHASE; ordering is irrelevant by design — soft-drop
+  // state commands pass the gate in any phase, one-shots are dropped).
+  // No auto-resume on focus: resuming is always an explicit player action.
+  const onWindowBlur = (): void => dispatch('pause')
+  const onVisibilityChange = (): void => {
+    if (document.hidden) dispatch('pause')
+  }
+  window.addEventListener('blur', onWindowBlur)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+
+  // Fixed-tick loop with an accumulator (core/loop.ts). Runs ONLY while
+  // playing: while paused the buffer must NOT drain (its soft-drop commands
+  // wait for resume), DAS must not charge, and the accumulator must not bank
+  // time. A 0-tick frame (common on 120 Hz displays) must not drop buffered
+  // input — the buffer drains into the FIRST tick of a frame that ticks.
+  const gameLoop = (ticker: Ticker): void => {
+    let impact = false
+    if (session !== null && session.status === 'playing') {
+      const frame = advanceFrame(accumulatorMs, ticker.deltaMS)
+      accumulatorMs = frame.accumulatorMs
+      for (let i = 0; i < frame.ticks; i++) {
+        const buffered = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
+        const events = tickGame(session, [...buffered, ...input.tickDas()])
+        for (const event of events) {
+          if (STATS_IMPACT_EVENTS.has(event.type)) impact = true
+        }
+      }
+    }
+    // Every frame, not only ticking ones: debug.lockAndSpawn (dev) mutates
+    // the session outside the tick path, and the diff is cheap.
+    syncToReact({ forceStats: impact })
+    if (session !== null) redrawPieces(piecesLayer, session)
+    else piecesLayer.clear() // the menu well is empty, not the last game's frame
   }
   app.ticker.add(gameLoop)
 
   const gameApp: GameApp = {
     app,
-    game,
     destroy: (): void => {
+      // Everything registered above is torn down here: a StrictMode ghost
+      // instance with a live commandBridge subscription would act on every
+      // uiAction forever (ghost sessions, conflicting bridge events).
       app.ticker.remove(gameLoop)
+      offUiAction()
+      window.removeEventListener('blur', onWindowBlur)
+      document.removeEventListener('visibilitychange', onVisibilityChange)
       input.destroy()
       app.destroy(true, { children: true })
     },
   }
 
   if (import.meta.env.DEV) {
-    // Drives the real core so e2e verification can play without the phase 5
-    // input layer: enqueue() feeds the same buffer real input will use;
-    // lockAndSpawn() locks in place (the only way to lock inside the buffer
-    // zone until phase 4's lock out).
-    gameApp.debug = {
-      lockAndSpawn: () => lockActivePiece(game),
-      enqueue: (command) => {
-        pendingCommands.push(command)
+    gameApp.devHook = {
+      get state() {
+        return session
+      },
+      debug: {
+        lockAndSpawn: () => {
+          if (!session) throw new Error('lockAndSpawn: no session (menu) — start a game first')
+          return lockActivePiece(session)
+        },
+        enqueue: (command) => {
+          push(command)
+        },
+        uiAction: (action) => {
+          commandBridge.emit('uiAction', action)
+        },
+        get dispatchCount() {
+          return globalDispatchCount
+        },
       },
     }
   }
 
+  syncToReact({ full: true }) // initial full sync (App subscribed during init's await)
   return gameApp
 }

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import { keyToAction, type InputAction } from './keymap'
+import { isSystemAction, keyToAction, type InputAction, type SystemAction } from './keymap'
 
 // Maps event.code (layout-independent physical position, NOT event.key) to a
-// logical input action. Pause/restart keys are intentionally NOT mapped in
-// phase 5 (the state machine and screens are phase 6).
+// logical action. ONE unified map for game and system keys: keydown routes by
+// kind, and keyup must recognize BOTH kinds to keep the anti-repeat down-set
+// symmetric — a system code that never leaves the set would fire exactly once
+// per focus (Esc pause without Esc resume).
 
 describe('keyToAction (SPEC §9.1, by event.code)', () => {
-  const cases: Array<[string, InputAction]> = [
+  const gameCases: Array<[string, InputAction]> = [
     ['ArrowLeft', 'left'],
     ['ArrowRight', 'right'],
     ['ArrowDown', 'softDrop'],
@@ -19,21 +21,40 @@ describe('keyToAction (SPEC §9.1, by event.code)', () => {
     ['ShiftRight', 'hold'],
   ]
 
-  it.each(cases)('maps %s → %s', (code, action) => {
+  it.each(gameCases)('maps %s → %s', (code, action) => {
     expect(keyToAction(code)).toBe(action)
   })
 
-  it('returns null for unmapped keys, including phase-6 pause/restart', () => {
-    for (const code of ['Escape', 'KeyP', 'Enter', 'KeyA', 'Tab', 'Digit1', '']) {
+  const systemCases: Array<[string, SystemAction]> = [
+    ['Escape', 'pause'],
+    ['KeyP', 'pause'],
+    ['Enter', 'restart'],
+  ]
+
+  it.each(systemCases)('maps the phase-6 system key %s → %s', (code, action) => {
+    expect(keyToAction(code)).toBe(action)
+  })
+
+  it('returns null for unmapped keys', () => {
+    for (const code of ['KeyA', 'Tab', 'Digit1', 'NumpadEnter', '']) {
       expect(keyToAction(code), code).toBeNull()
     }
   })
 
-  it('classifies which actions are directional / held / one-shot', () => {
-    // Directional (feed DAS): left/right. Held (on/off): softDrop.
-    // One-shot (edge, no repeat): rotateCW/rotateCCW/hardDrop/hold.
-    expect(keyToAction('ArrowLeft')).toBe('left')
-    expect(keyToAction('ArrowDown')).toBe('softDrop')
-    expect(keyToAction('Space')).toBe('hardDrop')
+  it('classifies system vs game actions in both directions', () => {
+    expect(isSystemAction('pause')).toBe(true)
+    expect(isSystemAction('restart')).toBe(true)
+    const game: InputAction[] = [
+      'left',
+      'right',
+      'softDrop',
+      'rotateCW',
+      'rotateCCW',
+      'hardDrop',
+      'hold',
+    ]
+    for (const action of game) {
+      expect(isSystemAction(action), action).toBe(false)
+    }
   })
 })

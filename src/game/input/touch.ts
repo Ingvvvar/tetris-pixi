@@ -9,6 +9,8 @@ import { classifyRelease } from './gestures'
 import { dragStep, INITIAL_DRAG, type DragState } from './dragTracker'
 
 export interface TouchInput {
+  /** Session-boundary reset (start/restart): abandons any in-flight gesture. */
+  reset(): void
   destroy(): void
 }
 
@@ -105,6 +107,16 @@ export function createTouch(
   document.addEventListener('visibilitychange', onVisibility)
 
   return {
+    reset(): void {
+      // A gesture spanning a restart must not leak into the new session:
+      // active=false makes the remaining move/up events of the old gesture
+      // no-ops (finish() checks it), and the soft-drop pairing is preserved.
+      active = false
+      if (softEngaged) {
+        softEngaged = false
+        push('softDropOff')
+      }
+    },
     destroy(): void {
       if (softEngaged) push('softDropOff') // never tear down mid-soft-drop
       canvas.removeEventListener('pointerdown', onDown)

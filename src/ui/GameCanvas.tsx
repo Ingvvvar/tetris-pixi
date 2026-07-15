@@ -2,9 +2,10 @@ import { useEffect, useRef } from 'react'
 import { createGameApp, type GameApp } from '../game/render/app'
 
 /**
- * Dev-only reproducible runs: ?seed=<int> pins the 7-bag sequence. Absent or
- * invalid values (and all prod builds) fall back to DEFAULT_SEED inside core —
- * until phase 6 wires restart-with-new-seed, prod always plays the same game.
+ * Dev-only reproducible runs: ?seed=<int> pins the 7-bag sequence of EVERY
+ * session (each restart replays the same game). Absent or invalid values —
+ * and all prod builds — mean every start/restart draws a fresh random seed
+ * inside the orchestrator (SPEC §8: restart with a new seed).
  */
 function devSeedFromUrl(): number | undefined {
   if (!import.meta.env.DEV) return undefined
@@ -40,11 +41,12 @@ export function GameCanvas() {
         container.appendChild(created.app.canvas)
         if (import.meta.env.DEV) {
           // The SURVIVING instance only (StrictMode dev-mounts two): used by
-          // e2e verification, see .claude/skills/verify. Functions must never
-          // sit on the state object itself (structuredClone would throw), so
-          // the global is a { state, debug } pair, not the state.
+          // e2e verification, see .claude/skills/verify. __GAME__ is the
+          // devHook wrapper — `state` is a GETTER over the current session
+          // (null in menu, a fresh object after every restart), so the
+          // wrapper itself is the stable identity, never the state.
           const devGlobals = globalThis as Record<string, unknown>
-          devGlobals.__GAME__ = { state: created.game, debug: created.debug }
+          devGlobals.__GAME__ = created.devHook
           devGlobals.__PIXI_APP__ = created.app
         }
       })
@@ -56,10 +58,10 @@ export function GameCanvas() {
       cancelled = true
       if (import.meta.env.DEV && game) {
         // Drop dev globals that point at the instance being destroyed (HMR /
-        // real unmount); a fresh mount will re-set them.
+        // real unmount); a fresh mount will re-set them. Identity is checked
+        // on the WRAPPER: state may legitimately be null or a new session.
         const devGlobals = globalThis as Record<string, unknown>
-        const exposed = devGlobals.__GAME__ as { state?: unknown } | undefined
-        if (exposed?.state === game.game) {
+        if (devGlobals.__GAME__ === game.devHook) {
           delete devGlobals.__GAME__
           delete devGlobals.__PIXI_APP__
         }

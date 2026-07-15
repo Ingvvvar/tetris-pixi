@@ -23,24 +23,49 @@ motion (the accumulator clamp caps it at ~15 ticks/s). **Always call
 `page.bringToFront()` (via `browser_run_code_unsafe`) before timing-sensitive
 runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
 
+## Phase 6: the app boots into the MENU
+
+Since phase 6 the app starts with NO session: `__GAME__.state === null` until
+a game starts. Start one before any gameplay recipe: press Enter (synthetic
+keydown, `code: 'Enter'`) or call `__GAME__.debug.uiAction('start')`. The
+async Pixi init sets `__GAME__` a beat after page load — poll for it before
+use. System keys: Esc/P toggle pause, Enter = start (menu) / restart
+(gameover). Autopause: window `blur` / `visibilitychange`(hidden) pauses a
+playing game; focus return does NOT auto-resume.
+
+BETWEEN separate MCP tool calls a playing game keeps running in real time
+(gravity, locks) — never assert board emptiness or piece positions across
+calls; keep each timed scenario inside ONE evaluate and re-baseline state at
+its start (pause the game, or quit+start a fresh session via
+`debug.uiAction`).
+
 ## Introspection (dev builds only)
 
-- `window.__GAME__` — a `{ state, debug }` pair for the SURVIVING app instance
-  (set in `GameCanvas.tsx` after StrictMode's double mount settles;
-  `__PIXI_APP__` may point to the destroyed twin — trust `__GAME__`).
-  - `__GAME__.state` — the live core `GameState`. NEVER a function-bearing
-    object: it must stay `structuredClone`-able. `state.board` is a
-    `Uint8Array` — read it via `Array.from(...)`, `JSON.stringify` mangles it
-    into an object.
+- `window.__GAME__` — the dev hook of the SURVIVING app instance (set in
+  `GameCanvas.tsx` after StrictMode's double mount settles; `__PIXI_APP__`
+  may point to the destroyed twin — trust `__GAME__`).
+  - `__GAME__.state` — a GETTER returning the live core `GameState` of the
+    CURRENT session — `null` in the menu, a NEW object after every restart
+    (don't cache it across restarts). NEVER function-bearing: it must stay
+    `structuredClone`-able. `state.board` is a `Uint8Array` — read it via
+    `Array.from(...)`, `JSON.stringify` mangles it into an object.
+  - `__GAME__.debug.uiAction(a)` — emits a UiAction on the command bridge
+    exactly like the React UI: `'start' | 'pause' | 'resume' | 'restart' |
+    'quitToMenu' | 'hold'`. Invalid-for-the-phase actions are silently
+    ignored (the machine gates them).
+  - `__GAME__.debug.dispatchCount` — module-global count of VALID dispatches;
+    one uiAction must bump it by exactly 1 (a delta of 2 = a leaked
+    StrictMode ghost subscription).
   - `__GAME__.debug.enqueue(cmd)` — queues a core command (`'moveLeft'`,
     `'moveRight'`, `'rotateCW'`, `'rotateCCW'`, `'softDropOn'`,
-    `'softDropOff'`, `'hardDrop'`, `'hold'`) into the same buffer real input
-    will use (phase 5); it lands in the first tick of the next ticking frame.
-    Queue a sequence, wait ≥1 frame, then read `__GAME__.state`.
+    `'softDropOff'`, `'hardDrop'`, `'hold'`) through the SAME GATED sink real
+    input uses: outside `playing` one-shots are silently dropped (soft-drop
+    state commands pass); it lands in the first tick of the next ticking
+    frame. Queue a sequence, wait ≥1 frame, then read `__GAME__.state`.
   - `__GAME__.debug.lockAndSpawn()` — locks the active piece where it stands
-    and spawns the next one (real core code: `lockActivePiece`). Still useful
-    since phase 3: hard drop can't lock inside the buffer zone (rows 20+),
-    this can (until phase 4's lock out). THROWS after game over.
+    and spawns the next one (real core code: `lockActivePiece`). Locking at
+    spawn (inside the buffer) = instant LOCK OUT → the fastest way to reach
+    `gameover` for restart tests. THROWS after game over and in the menu.
   - Since phase 3 pieces FALL (level 1: one row per 60 ticks, soft drop ×20)
     — screenshots of the active piece are time-sensitive; assert state, not
     pixels, for positions.
@@ -57,9 +82,15 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
   at 120 FPS with ~0.5 ticks/frame). Assert rate, not per-frame counts:
   `__GAME__.state.tickCount` must grow at ~60/s of wall clock, measured over
   ≥2 s — and it FREEZES after game over (by design).
-- Determinism: `?seed=<int>` (dev-only) pins the 7-bag sequence; absent or
-  invalid → `DEFAULT_SEED` (`constants.ts`). Golden for `DEFAULT_SEED`, first
-  bag: L T O Z I S J (ids 7 3 2 5 1 4 6) — see `bag.test.ts`.
+- Determinism: `?seed=<int>` (dev-only) pins EVERY session — each restart
+  replays the same game (`dealX === dealY`). Absent or invalid `?seed` (and
+  all prod builds): every start/restart draws a FRESH RANDOM seed —
+  `DEFAULT_SEED` is now only the `createGame` default in unit tests, NOT
+  reachable from the URL. Golden checks need an explicit `?seed=8348181`
+  (= 0x7e7215 = DEFAULT_SEED); its first bag: L T O Z I S J (ids 7 3 2 5 1
+  4 6) — see `bag.test.ts`. Restart-generates-new-seed checks must run
+  WITHOUT `?seed` and compare OPENING DEALS (`[active.pieceId, ...queue]`)
+  across restarts — comparing `rngState` is vacuous (it mutates during play).
 - Canvas since phase 2 is 280×568 CSS px (20 visible rows + 2 dimmed peek
   rows above the well frame); on a 2× display that is 560×1136 device px.
 
@@ -74,10 +105,16 @@ runs**, and re-check `__PIXI_APP__.ticker.FPS` if behavior looks wrong.
   (`new KeyboardEvent('keydown', { code: 'ArrowLeft' })`), or it silently does
   nothing (pacman's trap). Listeners are on `window`, so dispatch on `window`.
   Codes: ArrowLeft/Right (DAS move), ArrowDown (soft), ArrowUp/KeyX (rotate CW),
-  KeyZ (rotate CCW), Space (hard drop), KeyC/ShiftLeft/ShiftRight (hold). To
-  test anti-key-repeat, fire several `keydown` with no `keyup` between — a
-  one-shot must act ONCE. `blur` / `visibilitychange` clears held keys + soft
-  drop (dispatch `new Event('blur')` on window to test the stuck-key guard).
+  KeyZ (rotate CCW), Space (hard drop), KeyC/ShiftLeft/ShiftRight (hold),
+  Escape/KeyP (pause toggle), Enter (start/restart). To test anti-key-repeat,
+  fire several `keydown` with no `keyup` between — a one-shot must act ONCE.
+  `blur` / `visibilitychange` does TWO things at once (phase 6): clears held
+  keys + soft drop (input hygiene) AND autopauses a playing game (dispatch
+  `new Event('blur')` on window to test both; for visibility, redefine
+  `document.hidden` to true and dispatch `visibilitychange`). Session-boundary
+  nuance: after a restart, held MOVE keys are re-armed but held ONE-SHOT keys
+  (Space/rotate/hold) stay latched until a real keyup — a keydown for a code
+  still in the down-set must do nothing (anti phantom hard drop).
 
 ## Check
 
