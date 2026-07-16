@@ -19,13 +19,225 @@ body {
   overflow: hidden;
   overscroll-behavior: none;
   font-family: system-ui, sans-serif;
+  color: #dfe7ff;
 }
 
-/* Phase 1: fixed-size canvas, CSS-centered. Responsive layout lands in phase 6. */
-#root,
-.game-canvas {
+/* Phase 6 CP3: canvas centered between the HUD side panels (CSS order).
+   Letterbox scaling and the mobile layout land in CP4. */
+.app {
+  position: relative;
+  height: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  height: 100%;
+  gap: 20px;
+}
+
+.game-canvas {
+  order: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* --- HUD side panels --- */
+
+.hud {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 14px;
+  width: 108px;
+}
+
+.hud-left {
+  order: 1;
+}
+
+.hud-right {
+  order: 3;
+}
+
+.hud-label {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #7f8db3;
+}
+
+.hold-slot {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  background: rgba(20, 26, 46, 0.85);
+  border: 1px solid #2a3550;
+  border-radius: 8px;
+  cursor: pointer;
+  min-height: 74px;
+  min-width: 84px;
+}
+
+.hold-slot:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.hold-empty {
+  color: #3d4a6e;
+  font-size: 18px;
+  line-height: 1;
+}
+
+.hud-stats {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 2px;
+  text-align: center;
+}
+
+.hud-stats dt {
+  font-size: 11px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #7f8db3;
+  margin-top: 10px;
+}
+
+.hud-stats dd {
+  font-size: 20px;
+  font-variant-numeric: tabular-nums;
+  color: #e8f4ff;
+}
+
+.next-queue {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: rgba(20, 26, 46, 0.85);
+  border: 1px solid #2a3550;
+  border-radius: 8px;
+}
+
+.pause-button {
+  background: rgba(20, 26, 46, 0.85);
+  border: 1px solid #2a3550;
+  border-radius: 8px;
+  color: #9fb4e8;
+  font-size: 13px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+
+/* --- Piece previews (CSS grid over PIECES spawn cells) --- */
+
+.piece-preview {
+  display: grid;
+  gap: 2px;
+}
+
+.preview-cell {
+  width: 13px;
+  height: 13px;
+  border-radius: 2px;
+  background: transparent;
+}
+
+/* --- Overlays --- */
+
+.overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 18px;
+  text-align: center;
+  background: rgba(6, 6, 14, 0.78);
+}
+
+.pause-overlay {
+  /* Anti-peeking (SPEC §10): blur the frozen board; the tint is the fallback. */
+  backdrop-filter: blur(10px);
+  background: rgba(6, 6, 14, 0.6);
+}
+
+.game-title {
+  font-size: 44px;
+  letter-spacing: 0.32em;
+  text-indent: 0.32em;
+  color: #66e6ff;
+  text-shadow: 0 0 24px rgba(102, 230, 255, 0.55);
+}
+
+.overlay-title {
+  font-size: 30px;
+  letter-spacing: 0.2em;
+  text-indent: 0.2em;
+  color: #e8f4ff;
+}
+
+.controls-hint {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+  color: #7f8db3;
+}
+
+.hint-touch {
+  color: #5b6890;
+}
+
+.final-stats {
+  display: grid;
+  grid-template-columns: auto auto;
+  gap: 4px 18px;
+  text-align: left;
+}
+
+.final-stats dt {
+  font-size: 12px;
+  letter-spacing: 0.18em;
+  text-transform: uppercase;
+  color: #7f8db3;
+  align-self: center;
+}
+
+.final-stats dd {
+  font-size: 22px;
+  font-variant-numeric: tabular-nums;
+  color: #e8f4ff;
+  text-align: right;
+}
+
+/* --- Buttons --- */
+
+.btn {
+  font-size: 15px;
+  letter-spacing: 0.08em;
+  padding: 10px 34px;
+  border-radius: 8px;
+  border: 1px solid #2a3550;
+  background: rgba(20, 26, 46, 0.9);
+  color: #dfe7ff;
+  cursor: pointer;
+}
+
+.btn:hover {
+  border-color: #66e6ff;
+}
+
+.btn-primary {
+  border-color: #66e6ff;
+  color: #0a0a12;
+  background: #66e6ff;
+  box-shadow: 0 0 20px rgba(102, 230, 255, 0.35);
+  font-weight: 600;
 }
