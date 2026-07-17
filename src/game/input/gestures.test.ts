@@ -102,3 +102,40 @@ describe('classifyRelease — defensive cellPx guard', () => {
     expect(classifyRelease(gesture({ dy: 60, durationMs: 100, moved: true, cellPx: 0 }))).toBeNull()
   })
 })
+
+// --- Phase 6 CP4 (user addition 2): FRACTIONAL cellPx from letterbox scale ---
+// getCellPx() = CELL_SIZE * scale (e.g. 24 * 0.833 = 19.992 on a narrow
+// portrait). The hard-drop distance floor and velocity gate must fire at the
+// correct PHYSICAL distance — thresholds stay linear in cellPx, no rounding.
+// Boundary values reuse the classifier's own float expressions (bit-exact).
+
+describe('classifyRelease — fractional cellPx (letterbox scale 0.833)', () => {
+  const FRAC_CELL = 24 * 0.833 // 19.992px
+
+  it('hard-drop distance floor sits EXACTLY at 2 fractional cells', () => {
+    const floor = 2 * FRAC_CELL // 39.984px — same expression as the classifier
+    const base = { moved: true, durationMs: 100, dx: 0, cellPx: FRAC_CELL } as const
+    // dy exactly on the floor: qualifies (inclusive >=); velocity holds too
+    // (0.02 * 100 * 19.992 = 39.984 <= dy — exactly on the velocity gate as well).
+    expect(classifyRelease(gesture({ ...base, dy: floor }))).toBe('hardDrop')
+    // A hair below the floor: NOT a hard drop (the anti-twitch guard).
+    expect(classifyRelease(gesture({ ...base, dy: floor - 0.001 }))).toBeNull()
+  })
+
+  it('velocity gate scales with the fractional cell (short slow stroke ≠ drop)', () => {
+    // Long distance but too slow for its duration: vel = 0.02 cells/ms means
+    // dy must be >= 0.02 * dur * cellPx; one ULP under → refused.
+    const dur = 140 // still inside the flick window (< 150)
+    const need = 0.02 * dur * FRAC_CELL // 55.98px
+    const base = { moved: true, durationMs: dur, dx: 0, cellPx: FRAC_CELL } as const
+    expect(classifyRelease(gesture({ ...base, dy: need }))).toBe('hardDrop')
+    expect(classifyRelease(gesture({ ...base, dy: need - 0.001 }))).toBeNull()
+  })
+
+  it('swipe-up hold floor also tracks the fractional cell', () => {
+    const floor = 2 * FRAC_CELL
+    const base = { moved: true, durationMs: 180, dx: 0, cellPx: FRAC_CELL } as const
+    expect(classifyRelease(gesture({ ...base, dy: -floor }))).toBe('hold')
+    expect(classifyRelease(gesture({ ...base, dy: -(floor - 0.001) }))).toBeNull()
+  })
+})

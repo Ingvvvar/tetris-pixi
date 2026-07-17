@@ -31,14 +31,15 @@ export function GameCanvas() {
     let cancelled = false
     let game: GameApp | null = null
 
-    createGameApp(devSeedFromUrl())
+    // createGameApp appends its canvas into the container and letterboxes to
+    // its size; the StrictMode twin's canvas is removed by created.destroy().
+    createGameApp(container, devSeedFromUrl())
       .then((created) => {
         if (cancelled) {
           created.destroy()
           return
         }
         game = created
-        container.appendChild(created.app.canvas)
         if (import.meta.env.DEV) {
           // The SURVIVING instance only (StrictMode dev-mounts two): used by
           // e2e verification, see .claude/skills/verify. __GAME__ is the

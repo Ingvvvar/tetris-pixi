@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { refillBag } from './bag'
 import { pieceCells, getCell, setCell } from './board'
 import { DEFAULT_SEED, QUEUE_LENGTH, SPAWN_COL } from './constants'
 import { PIECE_IDS } from './pieces'
@@ -1321,6 +1322,13 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
     expect(game.active).toEqual(
       makeActivePiece(game.active.pieceId, 0, anchor.col, anchor.row),
     )
+    // The whole first 7-bag is dealt without loss or duplication:
+    // 1 active + 5 queue + 1 bag remainder = a permutation of all 7 ids.
+    expect([game.active.pieceId, ...game.queue, ...game.bag].sort((a, b) => a - b)).toEqual([
+      ...PIECE_IDS,
+    ])
+    // The rng advanced by EXACTLY one bag refill from the given seed.
+    expect(game.rngState).toBe(refillBag(SEED).state)
   })
 
   it('different seeds actually change the opening deal', () => {

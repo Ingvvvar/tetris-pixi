@@ -22,6 +22,14 @@ export interface InputController {
    * into the OLD session; the NEW one starts softDropping=false anyway.
    */
   reset(): void
+  /**
+   * Aborts a live touch gesture ONLY (manual playing→paused transition):
+   * keyboard held/DAS state deliberately survives a manual pause (a held
+   * move key resumes its charge on resume), but a captured drag would keep
+   * advancing drag.col against gated commands and replay the desync after
+   * resume as a phantom jump.
+   */
+  abortGesture(): void
   destroy(): void
 }
 
@@ -37,6 +45,9 @@ export function createInput(
     tickDas: () => keyboard.tickDas(),
     reset: () => {
       keyboard.reset()
+      touch.reset()
+    },
+    abortGesture: () => {
       touch.reset()
     },
     destroy: () => {

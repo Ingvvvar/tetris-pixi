@@ -208,9 +208,9 @@ function spawnGivenPiece(game: GameState, pieceId: PieceId): TickEvent[] {
  */
 export function spawnPiece(game: GameState): TickEvent[] {
   if (game.status !== 'playing') {
-    // The post-game-over freeze is an invariant: even a stray spawn call
-    // must not touch the queue, the bag or the rng state.
-    throw new Error('spawnPiece: game is over')
+    // The non-playing freeze (game over AND pause) is an invariant: even a
+    // stray spawn call must not touch the queue, the bag or the rng state.
+    throw new Error(`spawnPiece: session is not playing (status=${game.status})`)
   }
   if (game.active) {
     throw new Error('spawnPiece: a piece is already active')
@@ -232,7 +232,7 @@ export function spawnPiece(game: GameState): TickEvent[] {
  */
 export function lockActivePiece(game: GameState): TickEvent[] {
   if (game.status !== 'playing') {
-    throw new Error('lockActivePiece: game is over')
+    throw new Error(`lockActivePiece: session is not playing (status=${game.status})`)
   }
   if (!game.active) {
     throw new Error('lockActivePiece: no active piece')

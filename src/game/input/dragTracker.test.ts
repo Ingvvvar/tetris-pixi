@@ -104,3 +104,49 @@ describe('dragStep — soft-drop engagement (partitioned at the flick window)', 
     expect(commands.filter((c) => c === 'softDropOn')).toHaveLength(1)
   })
 })
+
+// --- Phase 6 CP4 (user addition 2): FRACTIONAL cellPx from letterbox scale ---
+// getCellPx() = CELL_SIZE * scale is fractional on scaled layouts (e.g.
+// 24 * 0.833 = 19.992 on a narrow portrait). Same ULP-discipline as the
+// phase-4 gravity curve: thresholds must stay LINEAR in cellPx — any hidden
+// rounding of cellPx (or of the threshold) would shift the trigger distance.
+// Boundaries are computed with the exact same float expressions the reducer
+// uses, so equality is bit-exact on both sides.
+
+describe('dragStep — fractional cellPx (letterbox scale 0.833)', () => {
+  const FRAC_CELL = 24 * 0.833 // 19.992px per cell on a scaled-down canvas
+
+  it('the first step fires EXACTLY at 0.6 of the FRACTIONAL cell, not before', () => {
+    const threshold = 0.6 * FRAC_CELL // same expression as the reducer's frac*cellPx
+    expect(run([sample({ dx: threshold, cellPx: FRAC_CELL })]).commands).toEqual(['moveRight'])
+    expect(run([sample({ dx: threshold - 0.001, cellPx: FRAC_CELL })]).commands).toEqual([])
+  })
+
+  it('N cells of finger travel = exactly N column steps (no rounding drift)', () => {
+    // 3 full fractional cells: quantization must not gain or lose a column.
+    expect(run([sample({ dx: 3 * FRAC_CELL, cellPx: FRAC_CELL })]).commands).toEqual([
+      'moveRight',
+      'moveRight',
+      'moveRight',
+    ])
+    // Just under the 3rd step's threshold (2.6 cells − ε): exactly 2 columns.
+    expect(
+      run([sample({ dx: (2 + 0.6) * FRAC_CELL - 0.001, cellPx: FRAC_CELL })]).commands,
+    ).toEqual(['moveRight', 'moveRight'])
+  })
+
+  it('retreat boundary is symmetric at the fractional cell size', () => {
+    // Advance to column 1, then retreat: fires at (1 − 0.6)·cell inclusive.
+    const r = run([
+      sample({ dx: FRAC_CELL, cellPx: FRAC_CELL }),
+      sample({ dx: (1 - 0.6) * FRAC_CELL, cellPx: FRAC_CELL }),
+    ])
+    expect(r.commands).toEqual(['moveRight', 'moveLeft'])
+    // One ULP-ish above the retreat threshold: stays put (hysteresis band).
+    const r2 = run([
+      sample({ dx: FRAC_CELL, cellPx: FRAC_CELL }),
+      sample({ dx: (1 - 0.6) * FRAC_CELL + 0.001, cellPx: FRAC_CELL }),
+    ])
+    expect(r2.commands).toEqual(['moveRight'])
+  })
+})

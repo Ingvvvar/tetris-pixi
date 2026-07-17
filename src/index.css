@@ -22,40 +22,57 @@ body {
   color: #dfe7ff;
 }
 
-/* Phase 6 CP3: canvas centered between the HUD side panels (CSS order).
-   Letterbox scaling and the mobile layout land in CP4. */
+/* Phase 6 CP4 layout. The well container's size comes from the GRID TRACK
+   (minmax(0,1fr) + min-width/height 0), never from the canvas: the canvas is
+   position:absolute and renderer-resized to the container, so the
+   ResizeObserver in render/app.ts cannot feed itself. Letterbox centering
+   happens INSIDE the canvas (scene scale/offset). */
 .app {
   position: relative;
   height: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: 20px;
+  display: grid;
+  grid-template-areas: 'hud-left well hud-right';
+  grid-template-columns: minmax(96px, auto) minmax(0, 1fr) minmax(96px, auto);
+  grid-template-rows: minmax(0, 1fr);
+  gap: 12px;
+  padding: calc(10px + env(safe-area-inset-top)) calc(10px + env(safe-area-inset-right))
+    calc(10px + env(safe-area-inset-bottom)) calc(10px + env(safe-area-inset-left));
 }
 
 .game-canvas {
-  order: 2;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+  grid-area: well;
+  position: relative;
+  min-width: 0;
+  min-height: 0;
+  overflow: hidden;
 }
 
-/* --- HUD side panels --- */
+.game-canvas canvas {
+  position: absolute;
+  top: 0;
+  left: 0;
+}
+
+/* --- HUD panels: side columns in landscape, top bar in portrait --- */
 
 .hud {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 14px;
-  width: 108px;
+  min-width: 0;
 }
 
 .hud-left {
-  order: 1;
+  grid-area: hud-left;
+  justify-self: end;
+  align-self: center;
 }
 
 .hud-right {
-  order: 3;
+  grid-area: hud-right;
+  justify-self: start;
+  align-self: center;
 }
 
 .hud-label {
@@ -92,7 +109,7 @@ body {
 
 .hud-stats {
   display: grid;
-  grid-template-columns: 1fr;
+  grid-template-columns: none;
   gap: 2px;
   text-align: center;
 }
@@ -240,4 +257,79 @@ body {
   background: #66e6ff;
   box-shadow: 0 0 20px rgba(102, 230, 255, 0.35);
   font-weight: 600;
+}
+
+/* --- Portrait (mobile): HUD top bar, next x3 — placed LAST so these
+   same-specificity overrides win the cascade over the base HUD rules. --- */
+@media (orientation: portrait) {
+  .app {
+    grid-template-areas:
+      'hud-left hud-right'
+      'well well';
+    grid-template-columns: auto auto;
+    grid-template-rows: auto minmax(0, 1fr);
+    justify-content: space-between;
+  }
+
+  .hud {
+    flex-direction: row;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .hud-left {
+    justify-self: start;
+    align-self: start;
+  }
+
+  .hud-right {
+    justify-self: end;
+    align-self: start;
+    flex-direction: row-reverse;
+  }
+
+  /* The queue panel is self-explanatory; the label doesn't fit at 390px. */
+  .hud-right > .hud-label {
+    display: none;
+  }
+
+  .hud-stats {
+    grid-template-rows: auto auto;
+    grid-auto-flow: column;
+    column-gap: 8px;
+  }
+
+  .hud-stats dt {
+    font-size: 9px;
+  }
+
+  .hud-stats dt {
+    margin-top: 0;
+  }
+
+  .hud-stats dd {
+    font-size: 15px;
+  }
+
+  .hold-slot {
+    min-height: 0;
+    min-width: 0;
+    padding: 6px 10px;
+  }
+
+  .next-queue {
+    flex-direction: row;
+    padding: 6px 10px;
+    gap: 10px;
+  }
+
+  /* SPEC §3: core always holds 5 previews, the narrow portrait shows 3. */
+  .next-queue li:nth-child(n + 4) {
+    display: none;
+  }
+
+  .preview-cell {
+    width: 9px;
+    height: 9px;
+  }
 }

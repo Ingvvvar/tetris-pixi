@@ -70,6 +70,12 @@ export function createKeyboard(
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (e.metaKey || e.ctrlKey || e.altKey) return // leave browser shortcuts alone
+    // A focused UI control owns its keys: preventDefault here would swallow
+    // Enter/Space activation of overlay buttons (Tab + Enter on Resume/Quit).
+    // keyup is NOT guarded: a release must always reach the adapter state.
+    if (e.target instanceof HTMLElement && e.target.closest('button, a, input, select, textarea')) {
+      return
+    }
     const action = keyToAction(e.code)
     if (!action) return
     e.preventDefault() // Arrow*/Space would otherwise scroll the page

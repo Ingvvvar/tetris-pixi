@@ -91,8 +91,18 @@ its start (pause the game, or quit+start a fresh session via
   4 6) — see `bag.test.ts`. Restart-generates-new-seed checks must run
   WITHOUT `?seed` and compare OPENING DEALS (`[active.pieceId, ...queue]`)
   across restarts — comparing `rngState` is vacuous (it mutates during play).
-- Canvas since phase 2 is 280×568 CSS px (20 visible rows + 2 dimmed peek
-  rows above the well frame); on a 2× display that is 560×1136 device px.
+- Layout since phase 6 CP4 is LETTERBOXED — there is no fixed canvas size.
+  The canvas is position:absolute and renderer-resized to fill the
+  `.game-canvas` grid track (canvas rect == container rect); the SCENE
+  scales/centers inside it. Logical content is 248×536 (240×528 well+peek
+  plus a 4px stroke pad), so the expected fit is
+  `scale = min(containerW/248, containerH/536)` — exposed as
+  `__GAME__.debug.scale`, and `getCellPx() = 24 × scale` (fractional is
+  normal and correct; touch thresholds are pinned at fractional scale by
+  unit tests). Assert: canvas fills its container, `debug.scale` matches the
+  fit, and the size is FRAME-STABLE after a resize/rotation (the
+  ResizeObserver must not feed itself). Portrait shows next×3, landscape
+  next×5 (the core queue always holds 5).
 
 ## Drive (Playwright MCP)
 

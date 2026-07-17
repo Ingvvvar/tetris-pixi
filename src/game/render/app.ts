@@ -37,14 +37,18 @@ import { advanceFrame } from '../core/loop'
 import { commandBridge, gameBridge, type UiAction } from '../bridge'
 import { createInput, type SystemAction } from '../input'
 import { buildSnapshot, diffSnapshots, type UiSnapshot } from '../uiSync'
+import { computeLayout } from './layout'
 
 /** Logical size of the visible well in pixels. */
 export const WELL_WIDTH = BOARD_COLS * CELL_SIZE
 export const WELL_HEIGHT = VISIBLE_ROWS * CELL_SIZE
 /** Height of the dimmed buffer strip drawn above the well. */
 export const PEEK_HEIGHT = PEEK_ROWS * CELL_SIZE
-/** Breathing room around the well (placeholder layout; CP4 letterboxes it). */
-const MARGIN = 20
+/** Logical padding inside the scene so the 2px well stroke is never clipped. */
+const CONTENT_PAD = 4
+/** Logical content size fed to the letterbox fit (CP4). */
+const CONTENT_W = WELL_WIDTH + CONTENT_PAD * 2
+const CONTENT_H = PEEK_HEIGHT + WELL_HEIGHT + CONTENT_PAD * 2
 
 const BACKGROUND = 0x0a0a12
 const WELL_BORDER = 0x66e6ff
@@ -86,6 +90,8 @@ export interface GameDebug {
   uiAction(action: UiAction): void
   /** Module-global valid-dispatch count — the StrictMode ghost detector. */
   readonly dispatchCount: number
+  /** Current letterbox scale (CP4): getCellPx() === CELL_SIZE * scale. */
+  readonly scale: number
 }
 
 /** Dev handle: live state of the CURRENT session (null in menu) + debug. */
@@ -160,27 +166,63 @@ function redrawPieces(g: Graphics, game: GameState): void {
   }
 }
 
-/** Creates and initializes the Pixi application (async in v8). */
-export async function createGameApp(devSeed?: number): Promise<GameApp> {
+/**
+ * Creates and initializes the Pixi application (async in v8), appending its
+ * canvas into `container` and letterboxing the scene to the container's size
+ * (ResizeObserver). The container's size comes from the CSS layout, never
+ * from the canvas (the canvas is position:absolute), so the observer cannot
+ * feed itself.
+ */
+export async function createGameApp(
+  container: HTMLElement,
+  devSeed?: number,
+): Promise<GameApp> {
   const app = new Application()
   await app.init({
-    width: WELL_WIDTH + MARGIN * 2,
-    height: PEEK_HEIGHT + WELL_HEIGHT + MARGIN * 2,
+    width: Math.max(1, container.clientWidth),
+    height: Math.max(1, container.clientHeight),
     background: BACKGROUND,
     antialias: true,
     resolution: window.devicePixelRatio || 1,
     autoDensity: true,
   })
+  container.appendChild(app.canvas)
 
   // __PIXI_APP__/__GAME__ are exposed by GameCanvas for the SURVIVING instance
   // only: assigning them here would race StrictMode's double mount.
 
   const scene = new Container()
-  scene.position.set(MARGIN, MARGIN)
-  scene.addChild(createWellBackdrop())
+  const wellRoot = new Container()
+  wellRoot.position.set(CONTENT_PAD, CONTENT_PAD)
+  wellRoot.addChild(createWellBackdrop())
   const piecesLayer = new Graphics()
-  scene.addChild(piecesLayer)
+  wellRoot.addChild(piecesLayer)
+  scene.addChild(wellRoot)
   app.stage.addChild(scene)
+
+  // --- Letterbox (CP4): renderer fills the container, the SCENE scales. ---
+  let scale = 0 // getCellPx() = CELL_SIZE * scale; 0 until the first layout
+  let appliedW = 0
+  let appliedH = 0
+
+  const applyLayout = (): void => {
+    // clientWidth/Height are integers (no subpixel oscillation) and come from
+    // the CSS grid track, not from the canvas.
+    const w = container.clientWidth
+    const h = container.clientHeight
+    if (w === appliedW && h === appliedH) return // anti-feedback early exit
+    if (w <= 0 || h <= 0) return // display:none / transient relayout zero
+    appliedW = w
+    appliedH = h
+    app.renderer.resize(w, h)
+    const layout = computeLayout(w, h, CONTENT_W, CONTENT_H)
+    scale = layout.scale
+    scene.scale.set(layout.scale)
+    scene.position.set(layout.offsetX, layout.offsetY)
+  }
+  applyLayout()
+  const resizeObserver = new ResizeObserver(applyLayout)
+  resizeObserver.observe(container)
 
   // --- Session lifecycle (phase 6): boot lands in the menu. ---
   let session: GameState | null = null
@@ -226,6 +268,13 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
   }
 
   const dispatch = (action: PhaseAction): void => {
+    if (action === 'gameOver') {
+      // The table row is valid (SPEC §10 graph + BFS reachability), but no
+      // runtime path may dispatch it: core flips the status inside tickGame
+      // and the derived phase follows. Dispatching it here would bump the
+      // ghost-detector count while changing nothing — fail loudly instead.
+      throw new Error("dispatch('gameOver'): core performs this transition itself")
+    }
     if (transitionPhase(phase(), action) === null) return // invalid here: ignore
     globalDispatchCount++
     switch (action) {
@@ -240,6 +289,12 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
           const kept = filterCommandsOnPause(pendingCommands)
           pendingCommands.length = 0
           pendingCommands.push(...kept)
+          // Abort a live touch gesture: with the game frozen its moves are
+          // gated away while drag.col keeps advancing, so finishing the drag
+          // after resume would replay the desync as a phantom jump (1:1
+          // finger contract). Blur autopause already gets this via the
+          // adapters' own hygiene; manual pause paths need it explicitly.
+          input.abortGesture()
           pauseGame(session)
         }
         break
@@ -252,10 +307,7 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
         input.reset()
         pendingCommands.length = 0
         break
-      case 'gameOver':
-        // Documenting table row only: core performs this transition itself
-        // inside tickGame; transitionPhase() above never lets it through.
-        break
+      // 'gameOver' is excluded by the throw above (type-narrowed away).
     }
     syncToReact({ full: true }) // dispatch always emits a FULL snapshot (HMR recovery)
   }
@@ -274,7 +326,10 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
     if (isCommandAllowed(phase(), command)) pendingCommands.push(command)
   }
 
-  const input = createInput(app.canvas, push, () => CELL_SIZE, onSystemKey)
+  // getCellPx tracks the letterbox scale: touch thresholds are fractions of a
+  // cell in CSS px (autoDensity keeps CSS px == logical px). NO rounding here
+  // — the fractional-scale boundary tests pin the physical distances.
+  const input = createInput(app.canvas, push, () => CELL_SIZE * scale, onSystemKey)
 
   const offUiAction = commandBridge.on('uiAction', (action) => {
     if (action === 'hold') push('hold')
@@ -326,6 +381,7 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
       // instance with a live commandBridge subscription would act on every
       // uiAction forever (ghost sessions, conflicting bridge events).
       app.ticker.remove(gameLoop)
+      resizeObserver.disconnect()
       offUiAction()
       window.removeEventListener('blur', onWindowBlur)
       document.removeEventListener('visibilitychange', onVisibilityChange)
@@ -352,6 +408,9 @@ export async function createGameApp(devSeed?: number): Promise<GameApp> {
         },
         get dispatchCount() {
           return globalDispatchCount
+        },
+        get scale() {
+          return scale
         },
       },
     }
