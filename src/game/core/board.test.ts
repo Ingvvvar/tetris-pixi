@@ -4,6 +4,7 @@ import {
   canPlace,
   clearFullLines,
   createBoard,
+  findFullRows,
   getCell,
   lockPiece,
   pieceCells,
@@ -261,5 +262,56 @@ describe('clearFullLines (SPEC §7: naive gravity, no cascade)', () => {
     setCell(board, 7, 30, 4)
     expect(clearFullLines(board)).toEqual([25])
     expect(nonEmptyCells(board)).toEqual([[7, 29, 4]])
+  })
+})
+
+// --- Phase 7 CP1: findFullRows (pure detection, shared with clearFullLines) ---
+// Written BEFORE the helper exists (TDD). Contract: ascending row indices of
+// completely filled rows; read-only (never mutates the board); same order as
+// clearFullLines' return, which refactors onto this helper WITHOUT changing
+// its own contract (the 9 asserts above stay green as refactor proof).
+
+describe('findFullRows (phase 7 CP1)', () => {
+  it('returns [] on an empty board', () => {
+    expect(findFullRows(createBoard())).toEqual([])
+  })
+
+  it('finds a single full row and ignores partial ones', () => {
+    const board = createBoard()
+    fillRow(board, 2)
+    fillRow(board, 5)
+    setCell(board, 4, 5, 0) // one hole: row 5 is not full
+    expect(findFullRows(board)).toEqual([2])
+  })
+
+  it('returns multiple, non-adjacent rows in ascending order', () => {
+    const board = createBoard()
+    fillRow(board, 4)
+    fillRow(board, 1)
+    expect(findFullRows(board)).toEqual([1, 4])
+  })
+
+  it('sees full rows anywhere, including the buffer zone', () => {
+    const board = createBoard()
+    fillRow(board, 25)
+    expect(findFullRows(board)).toEqual([25])
+  })
+
+  it('never mutates the board', () => {
+    const board = createBoard()
+    fillRow(board, 0)
+    fillRow(board, 3)
+    const before = structuredClone(board)
+    findFullRows(board)
+    expect(board).toEqual(before)
+  })
+
+  it('agrees with clearFullLines on the same board (single detection authority)', () => {
+    const board = createBoard()
+    fillRow(board, 1)
+    fillRow(board, 4)
+    setCell(board, 0, 2, 7)
+    const detected = findFullRows(board)
+    expect(clearFullLines(board)).toEqual(detected)
   })
 })

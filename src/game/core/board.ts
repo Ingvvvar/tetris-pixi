@@ -98,19 +98,35 @@ export function lockPiece(
  * cascade, SPEC §7). Returns the cleared row indices bottom-up. Mutates the
  * board; the vacated top rows are zeroed so nothing is duplicated upward.
  */
+function isRowFull(board: Board, row: number): boolean {
+  for (let col = 0; col < BOARD_COLS; col++) {
+    if (board[row * BOARD_COLS + col] === 0) return false
+  }
+  return true
+}
+
+/**
+ * Ascending indices of completely filled rows; read-only. The single
+ * detection authority: clearFullLines reuses it, and lockActivePiece calls
+ * it BEFORE clearing to snapshot the cleared cells' colors for the
+ * linesCleared event (phase 7).
+ */
+export function findFullRows(board: Board): number[] {
+  const full: number[] = []
+  for (let row = 0; row < BOARD_ROWS; row++) {
+    if (isRowFull(board, row)) full.push(row)
+  }
+  return full
+}
+
 export function clearFullLines(board: Board): number[] {
-  const cleared: number[] = []
+  const cleared = findFullRows(board)
+  if (cleared.length === 0) return cleared
   let writeRow = 0
+  let clearedIdx = 0
   for (let readRow = 0; readRow < BOARD_ROWS; readRow++) {
-    let full = true
-    for (let col = 0; col < BOARD_COLS; col++) {
-      if (board[readRow * BOARD_COLS + col] === 0) {
-        full = false
-        break
-      }
-    }
-    if (full) {
-      cleared.push(readRow)
+    if (clearedIdx < cleared.length && cleared[clearedIdx] === readRow) {
+      clearedIdx++
       continue
     }
     if (writeRow !== readRow) {
@@ -119,8 +135,6 @@ export function clearFullLines(board: Board): number[] {
     writeRow++
   }
   // Zero the rows vacated at the top (one per cleared row).
-  if (cleared.length > 0) {
-    board.fill(0, writeRow * BOARD_COLS, BOARD_ROWS * BOARD_COLS)
-  }
+  board.fill(0, writeRow * BOARD_COLS, BOARD_ROWS * BOARD_COLS)
   return cleared
 }

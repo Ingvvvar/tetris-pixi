@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import { refillBag } from './bag'
 import { pieceCells, getCell, setCell } from './board'
-import { DEFAULT_SEED, QUEUE_LENGTH, SPAWN_COL } from './constants'
+import {
+  DEFAULT_SEED,
+  GRAVITY_UNITS_PER_ROW,
+  QUEUE_LENGTH,
+  SOFT_DROP_FACTOR,
+  SPAWN_COL,
+} from './constants'
+import { gravityUnitsPerTick } from './gravity'
 import { PIECE_IDS } from './pieces'
 import type { PieceId } from './pieces'
 import {
@@ -229,7 +236,7 @@ describe('lockActivePiece', () => {
     game.active.row = 0
     const events = lockActivePiece(game)
     expect(events).toEqual([
-      { type: 'pieceLocked', pieceId: 7 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }),
       { type: 'pieceSpawned', pieceId: 3 },
     ])
     expect(game.status).toBe('playing')
@@ -256,7 +263,7 @@ describe('lockActivePiece', () => {
     // lock is a LOCK OUT (SPEC §8) — checked before the next spawn, so no
     // piece spawns.
     expect(events).toEqual([
-      { type: 'pieceLocked', pieceId: 7 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }),
       { type: 'gameOver', reason: 'lockOut' },
     ])
     expect(game.status).toBe('gameover')
@@ -274,7 +281,7 @@ describe('lockActivePiece', () => {
     }
     const events = lockActivePiece(game)
     expect(events).toEqual([
-      { type: 'pieceLocked', pieceId: 7 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }),
       { type: 'gameOver', reason: 'blockOut' },
     ])
     expect(game.status).toBe('gameover')
@@ -438,7 +445,7 @@ describe('gravity (level 1, integer accumulator)', () => {
     tickN(game, 29) // grounded soft drop neither sinks nor accelerates the lock
     expect(game.active).toMatchObject({ row: -1 })
     const events = tickGame(game, []) // tick 90 = landing (60) + 30
-    expect(events[0]).toEqual({ type: 'pieceLocked', pieceId: 7 })
+    expect(events[0]).toEqual(expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }))
     expect(getCell(game.board, 3, 0)).toBe(7)
   })
 
@@ -470,7 +477,7 @@ describe('hardDrop (CP1)', () => {
     const events = tickGame(game, ['hardDrop'])
     expect(events).toEqual([
       { type: 'hardDropped', rows: 20 },
-      { type: 'pieceLocked', pieceId: 7 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }),
       { type: 'pieceSpawned', pieceId: 3 },
     ])
     // L locked at the floor: anchor (3,−1) → cells (3,0)(4,0)(5,0)(5,1).
@@ -719,10 +726,22 @@ describe('full determinism (SPEC §13 phase 3): scripted inputs, any slicing', (
     expect(ragged.journal).toEqual(oneByOne.journal)
 
     // Anti-vacuity: the script must actually exercise the mechanics.
+    // Phase 7 extended the list: the NEW events (pieceMoved/pieceRotated/
+    // softDropped) are new journal lines — if any of them depended on
+    // wall-clock or subscriber order, the slicing comparison above would
+    // catch the divergence. Their presence here proves they are exercised.
     expect(oneByOne.state.status).toBe('playing')
     expect(oneByOne.state.tickCount).toBe(TOTAL)
     const allEvents = oneByOne.journal.flatMap((e) => e.events)
-    for (const type of ['pieceSpawned', 'pieceLocked', 'hardDropped', 'pieceHeld'] as const) {
+    for (const type of [
+      'pieceSpawned',
+      'pieceLocked',
+      'hardDropped',
+      'pieceHeld',
+      'pieceMoved',
+      'pieceRotated',
+      'softDropped',
+    ] as const) {
       expect(allEvents.some((e) => e.type === type), type).toBe(true)
     }
     // At least one lock came from a natural lock-delay expiry, not a hard drop.
@@ -755,7 +774,7 @@ describe('lock delay (CP3) — timeline convention: grounding tick G arms 30 wit
     expect(game.active).toMatchObject({ pieceId: 3, row: 10 }) // alive on tick 30
     const events = tickGame(game, []) // tick 31 = G(1) + 30
     expect(events).toEqual([
-      { type: 'pieceLocked', pieceId: 3 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 3 }),
       { type: 'pieceSpawned', pieceId: 3 },
     ])
     expect(getCell(game.board, 3, 11)).toBe(3)
@@ -876,7 +895,7 @@ describe('lock delay (CP3) — timeline convention: grounding tick G arms 30 wit
     expect(game.active).not.toBeNull() // alive on tick 30
     const events = tickGame(game, []) // tick 31 = G(1) + 30
     expect(events).toEqual([
-      { type: 'pieceLocked', pieceId: 7 },
+      expect.objectContaining({ type: 'pieceLocked', pieceId: 7 }),
       // L locks with every cell in rows 20-21 (the buffer) — a lock out (§8).
       { type: 'gameOver', reason: 'lockOut' },
     ])
@@ -915,7 +934,7 @@ describe('line clears & scoring (SPEC §7)', () => {
     expect(game.score).toBe(100)
     expect(game.lines).toBe(1)
     expect(game.backToBack).toBe(false)
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false }))
     expect(events.some((e) => e.type === 'levelChanged')).toBe(false)
   })
 
@@ -925,7 +944,7 @@ describe('line clears & scoring (SPEC §7)', () => {
     expect(game.score).toBe(800)
     expect(game.lines).toBe(4)
     expect(game.backToBack).toBe(true)
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false }))
   })
 
   it('a back-to-back Tetris takes the ×1.5 bonus (1200 at level 1)', () => {
@@ -933,7 +952,7 @@ describe('line clears & scoring (SPEC §7)', () => {
     game.backToBack = true
     const events = clearRig(game, 4)
     expect(game.score).toBe(1200)
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: true })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: true }))
   })
 
   it('a back-to-back Tetris at level 2 scores 2400 (order of ops)', () => {
@@ -951,7 +970,7 @@ describe('line clears & scoring (SPEC §7)', () => {
     const game = createGame(DEFAULT_SEED)
     game.backToBack = true
     const events = clearRig(game, 1)
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [0], tetris: false, b2bBonus: false }))
   })
 
   it('a normal clear breaks the chain: Tetris → Single → Tetris, the third has no bonus', () => {
@@ -964,7 +983,7 @@ describe('line clears & scoring (SPEC §7)', () => {
     game.board.fill(0)
     // Rebuild for a Tetris — chain was broken, so no bonus.
     const events = clearRig(game, 4)
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false }))
   })
 
   it('a lock without a clear leaves the back-to-back chain untouched and emits no linesCleared', () => {
@@ -1103,7 +1122,7 @@ describe('lock out (SPEC §8) — boundary is the LOWEST cell, judged before the
     expect(game.score).toBe(100) // the buffer row cleared, scored at level 1
     expect(game.lines).toBe(1)
     expect(game.status).toBe('gameover')
-    expect(events).toContainEqual({ type: 'linesCleared', rows: [20], tetris: false, b2bBonus: false })
+    expect(events).toContainEqual(expect.objectContaining({ type: 'linesCleared', rows: [20], tetris: false, b2bBonus: false }))
     expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
     expect(events.some((e) => e.type === 'pieceSpawned')).toBe(false)
   })
@@ -1128,9 +1147,11 @@ describe('phase-4 determinism: scoring & clears are slicing-invariant', () => {
     expect(b.journal).toEqual(a.journal)
     expect(c.journal).toEqual(a.journal)
     // Anti-vacuity: the scenario really cleared a Tetris and scored it.
-    expect(a.journal.flatMap((e) => e.events)).toContainEqual({
-      type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false,
-    })
+    expect(a.journal.flatMap((e) => e.events)).toContainEqual(
+      expect.objectContaining({
+        type: 'linesCleared', rows: [0, 1, 2, 3], tetris: true, b2bBonus: false,
+      }),
+    )
     expect(a.state.score).toBeGreaterThanOrEqual(800)
   })
 
@@ -1335,5 +1356,108 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
     const a = createGame(1)
     const b = createGame(2)
     expect([a.active?.pieceId, ...a.queue]).not.toEqual([b.active?.pieceId, ...b.queue])
+  })
+})
+
+// --- Phase 7 CP1: new events for audio/effects (written BEFORE the code) ---
+
+describe('pieceMoved (phase 7 CP1)', () => {
+  it('emits with the direction on a successful move, and not when blocked', () => {
+    const game = createGame(SEED)
+    game.active = makeActivePiece(7, 0, 0, 10) // L at the left wall
+    expect(tickGame(game, ['moveLeft'])).toEqual([]) // blocked: no event
+    const events = tickGame(game, ['moveRight'])
+    expect(events).toContainEqual({ type: 'pieceMoved', dir: 1 })
+    expect(tickGame(game, ['moveLeft'])).toContainEqual({ type: 'pieceMoved', dir: -1 })
+  })
+
+  it('gravity descent emits no pieceMoved and no softDropped without soft drop', () => {
+    const game = createGame(SEED)
+    const rowBefore = game.active?.row
+    // 60 ticks at level 1: exactly one gravity descent happens in there.
+    const events = tickN(game, 60)
+    expect(events.some((e) => e.type === 'pieceMoved')).toBe(false)
+    expect(events.some((e) => e.type === 'softDropped')).toBe(false)
+    if (rowBefore === undefined) throw new Error('no active piece')
+    expect(game.active?.row).toBe(rowBefore - 1) // it DID descend (anti-vacuous)
+  })
+})
+
+describe('pieceRotated (phase 7 CP1)', () => {
+  it('emits on a successful rotation and not on a blocked one', () => {
+    const game = createGame(SEED)
+    game.active = makeActivePiece(3, 0, 3, 10) // free-floating T
+    expect(tickGame(game, ['rotateCW'])).toContainEqual({ type: 'pieceRotated', rotation: 1 })
+    expect(tickGame(game, ['rotateCCW'])).toContainEqual({ type: 'pieceRotated', rotation: 0 })
+  })
+
+  it('a kicked rotation emits pieceRotated but NEVER pieceMoved (kick shift ≠ move)', () => {
+    const game = createGame(SEED)
+    // Vertical I hugging the left wall (anchor col −2): in-place rotation is
+    // blocked, SRS kicks it away from the wall (phase 3 CP2 behavioural case).
+    game.active = makeActivePiece(1, 1, -2, 10)
+    const colBefore = game.active.col
+    const events = tickGame(game, ['rotateCW'])
+    expect(events.some((e) => e.type === 'pieceRotated')).toBe(true)
+    expect(events.some((e) => e.type === 'pieceMoved')).toBe(false)
+    expect(game.active?.col).not.toBe(colBefore) // the kick really shifted it
+  })
+
+  it('hold emits neither pieceMoved nor pieceRotated', () => {
+    const game = createGame(SEED)
+    const events = tickGame(game, ['hold'])
+    expect(events.some((e) => e.type === 'pieceMoved' || e.type === 'pieceRotated')).toBe(false)
+    expect(events.some((e) => e.type === 'pieceHeld')).toBe(true)
+  })
+})
+
+describe('softDropped (phase 7 CP1): ONE aggregate per tick', () => {
+  it('level 1: fires {rows: 1} exactly on the descending tick (every 3rd)', () => {
+    const game = createGame(SEED)
+    expect(tickGame(game, ['softDropOn']).some((e) => e.type === 'softDropped')).toBe(false)
+    expect(tickGame(game, []).some((e) => e.type === 'softDropped')).toBe(false)
+    expect(tickGame(game, [])).toContainEqual({ type: 'softDropped', rows: 1 })
+  })
+
+  it('high gravity: multiple rows collapse into a SINGLE event with the row count', () => {
+    const game = createGame(SEED)
+    game.level = 10
+    const expectedRows = Math.floor(
+      (gravityUnitsPerTick(10) * SOFT_DROP_FACTOR) / GRAVITY_UNITS_PER_ROW,
+    )
+    expect(expectedRows).toBeGreaterThanOrEqual(2) // anti-vacuous: really multi-row
+    const events = tickGame(game, ['softDropOn'])
+    const dropEvents = events.filter((e) => e.type === 'softDropped')
+    expect(dropEvents).toEqual([{ type: 'softDropped', rows: expectedRows }])
+  })
+})
+
+describe('pieceLocked.cells & linesCleared.cellColors (phase 7 CP1)', () => {
+  it('pieceLocked carries the exact locked cells (golden: L at spawn)', () => {
+    const game = createGame(DEFAULT_SEED) // active: L (id 7) at anchor (3,19)
+    const events = lockActivePiece(game)
+    const locked = events.find((e) => e.type === 'pieceLocked')
+    expect(locked).toBeDefined()
+    if (locked?.type !== 'pieceLocked') return
+    const sorted = [...locked.cells].sort((a, b) => a[0] - b[0] || a[1] - b[1])
+    // Independent golden: L spawn cells (see goldenSpawnCells above).
+    expect(sorted).toEqual([[3, 20], [4, 20], [5, 20], [5, 21]])
+  })
+
+  it('linesCleared carries the cleared rows contents, aligned with rows (non-adjacent)', () => {
+    const game = createGame(SEED)
+    const p0 = [1, 2, 3, 4, 5, 6, 7, 1, 2, 3]
+    const p2 = [7, 6, 5, 4, 3, 2, 1, 7, 6, 5]
+    p0.forEach((id, col) => setCell(game.board, col, 0, id))
+    p2.forEach((id, col) => setCell(game.board, col, 2, id))
+    game.active = makeActivePiece(3, 0, 3, 10) // locks high, completes nothing new
+    const events = lockActivePiece(game)
+    const cleared = events.find((e) => e.type === 'linesCleared')
+    expect(cleared).toBeDefined()
+    if (cleared?.type !== 'linesCleared') return
+    expect(cleared.rows).toEqual([0, 2])
+    expect(cleared.cellColors).toEqual([p0, p2])
+    // Payload is a snapshot, not a live view: the board has shifted already.
+    expect(getCell(game.board, 0, 0)).not.toBe(p0[0])
   })
 })

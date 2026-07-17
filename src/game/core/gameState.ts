@@ -3,9 +3,18 @@
 // SRS rotation is CP2, lock delay is CP3, hold/queue are CP4.
 
 import { refillBag } from './bag'
-import { canPlace, clearFullLines, createBoard, lockPiece } from './board'
+import {
+  canPlace,
+  clearFullLines,
+  createBoard,
+  findFullRows,
+  getCell,
+  lockPiece,
+  pieceCells,
+} from './board'
 import type { Board } from './board'
 import {
+  BOARD_COLS,
   DEFAULT_SEED,
   GRAVITY_UNITS_PER_ROW,
   HARD_DROP_POINTS_PER_ROW,
@@ -20,7 +29,7 @@ import {
 } from './constants'
 import { gravityUnitsPerTick } from './gravity'
 import { isDifficultClear, levelForLines, lineClearScore } from './scoring'
-import { PIECES } from './pieces'
+import { isPieceId, PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 import { tryRotate } from './srs'
 
@@ -47,14 +56,29 @@ export type Command =
   | 'hardDrop'
   | 'hold'
 
-/** Events emitted by state changes; the discriminated union grows in later phases. */
+/**
+ * Events emitted by state changes. Since phase 7 they are the ONLY channel
+ * feeding audio/effects (CLAUDE.md rule 1: core stays pure, subscribers
+ * react); payloads are fresh plain data — never live views into the state.
+ */
 export type TickEvent =
   | { type: 'statusChanged'; status: GameStatus }
   | { type: 'pieceSpawned'; pieceId: PieceId }
-  | { type: 'pieceLocked'; pieceId: PieceId }
+  | { type: 'pieceLocked'; pieceId: PieceId; cells: Array<[number, number]> }
   | { type: 'pieceHeld'; pieceId: PieceId }
+  | { type: 'pieceMoved'; dir: -1 | 1 }
+  | { type: 'pieceRotated'; rotation: RotationState }
   | { type: 'hardDropped'; rows: number }
-  | { type: 'linesCleared'; rows: number[]; tetris: boolean; b2bBonus: boolean }
+  /** ONE aggregate per tick (multi-row under high gravity), soft drop only. */
+  | { type: 'softDropped'; rows: number }
+  | {
+      type: 'linesCleared'
+      rows: number[]
+      tetris: boolean
+      b2bBonus: boolean
+      /** Contents of the cleared rows BEFORE the shift, aligned with rows. */
+      cellColors: PieceId[][]
+    }
   | { type: 'levelChanged'; level: number }
   | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' }
 
@@ -238,14 +262,36 @@ export function lockActivePiece(game: GameState): TickEvent[] {
     throw new Error('lockActivePiece: no active piece')
   }
   const { pieceId, rotation, col, row } = game.active
+  // Fresh plain arrays for the event payload (phase 7 effects need the
+  // locked cells; pieceCells maps a new array per call — no aliasing).
+  const cells = pieceCells(pieceId, rotation, col, row).map(
+    ([c, r]): [number, number] => [c, r],
+  )
   lockPiece(game.board, pieceId, rotation, col, row)
   game.active = null
   game.holdUsed = false // one hold per piece: the budget renews on lock
-  const events: TickEvent[] = [{ type: 'pieceLocked', pieceId }]
+  const events: TickEvent[] = [{ type: 'pieceLocked', pieceId, cells }]
 
   // Lock out (SPEC §8): judged on the ORIGINAL locked cells, BEFORE the clear
   // shifts anything down. Entirely above the visible zone ⟺ min cell row >= 20.
   const lockedOut = row + minCellY(pieceId, rotation) >= VISIBLE_ROWS
+
+  // Snapshot the full rows' contents BEFORE the clear shifts the board:
+  // linesCleared.cellColors drives the phase-7 shard colors. findFullRows is
+  // the same detection authority clearFullLines uses internally.
+  const fullRows = findFullRows(game.board)
+  const cellColors = fullRows.map((fullRow) => {
+    const colors: PieceId[] = []
+    for (let c = 0; c < BOARD_COLS; c++) {
+      const id = getCell(game.board, c, fullRow)
+      if (!isPieceId(id)) {
+        // Unreachable: a FULL row holds piece ids only — fail loudly, not 0s.
+        throw new Error(`linesCleared snapshot: cell (${c}, ${fullRow}) is empty`)
+      }
+      colors.push(id)
+    }
+    return colors
+  })
 
   // Clear full rows, score with the PRE-increment level, THEN advance the level.
   const cleared = clearFullLines(game.board)
@@ -258,7 +304,7 @@ export function lockActivePiece(game: GameState): TickEvent[] {
     const newLevel = levelForLines(game.lines)
     const leveledUp = newLevel !== game.level
     game.level = newLevel
-    events.push({ type: 'linesCleared', rows: cleared, tetris: difficult, b2bBonus })
+    events.push({ type: 'linesCleared', rows: cleared, tetris: difficult, b2bBonus, cellColors })
     if (leveledUp) events.push({ type: 'levelChanged', level: newLevel })
   }
 
@@ -338,8 +384,10 @@ function applyCommand(
     case 'moveLeft':
     case 'moveRight': {
       const groundedBefore = isGroundedNow(game)
-      if (tryMove(game, command === 'moveLeft' ? -1 : 1)) {
+      const dir = command === 'moveLeft' ? -1 : 1
+      if (tryMove(game, dir)) {
         noteMoveReset(game, groundedBefore, ctx)
+        events.push({ type: 'pieceMoved', dir })
       }
       return 'continue'
     }
@@ -379,6 +427,8 @@ function applyCommand(
         active.col = result.col
         active.row = result.row
         noteMoveReset(game, groundedBefore, ctx)
+        // A kick shift is part of the rotation — never a pieceMoved.
+        events.push({ type: 'pieceRotated', rotation: result.rotation })
       }
       return 'continue'
     }
@@ -404,19 +454,21 @@ function applyCommand(
   }
 }
 
-function applyGravity(game: GameState): void {
+function applyGravity(game: GameState, events: TickEvent[]): void {
   const active = game.active
   if (!active) return
   const rate = gravityUnitsPerTick(game.level)
   game.gravityAcc += game.softDropping ? rate * SOFT_DROP_FACTOR : rate
+  let descended = 0
   // Row-by-row with a collision check per row (SPEC §4); multiple rows per
   // tick are legal under the high gravity of phase 4 (level 14+).
   while (game.gravityAcc >= GRAVITY_UNITS_PER_ROW) {
     if (!canPlace(game.board, active.pieceId, active.rotation, active.col, active.row - 1)) {
       game.gravityAcc = 0
-      return
+      break
     }
     active.row--
+    descended++
     game.gravityAcc -= GRAVITY_UNITS_PER_ROW
     if (game.softDropping) game.score += SOFT_DROP_POINTS_PER_ROW // +1/row (SPEC §7)
     // Refill check (SPEC §6): only an honest DESCENT below the recorded
@@ -426,6 +478,11 @@ function applyGravity(game: GameState): void {
       active.lowestRow = minRow
       active.lockResets = 0
     }
+  }
+  // ONE aggregate per tick (phase 7): per-row emission at 20G would flood
+  // both the journals and the audio voice pool.
+  if (game.softDropping && descended > 0) {
+    events.push({ type: 'softDropped', rows: descended })
   }
 }
 
@@ -504,7 +561,7 @@ export function tickGame(game: GameState, commands: readonly Command[]): TickEve
       return events
     }
   }
-  applyGravity(game)
+  applyGravity(game, events)
   applyLockStep(game, ctx, events)
   return events
 }
