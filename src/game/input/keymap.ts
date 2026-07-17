@@ -14,8 +14,8 @@ export type InputAction =
   | 'hardDrop'
   | 'hold'
 
-/** Phase-6 system keys: routed to the orchestrator, never into core commands. */
-export type SystemAction = 'pause' | 'restart'
+/** System keys: routed to the orchestrator, never into core commands. */
+export type SystemAction = 'pause' | 'restart' | 'mute'
 
 export type KeyAction = InputAction | SystemAction
 
@@ -33,6 +33,7 @@ const KEY_MAP: Readonly<Record<string, KeyAction>> = {
   Escape: 'pause',
   KeyP: 'pause',
   Enter: 'restart',
+  KeyM: 'mute',
 }
 
 /** Maps a keyboard event.code to an action, or null if unmapped. */
@@ -41,5 +42,5 @@ export function keyToAction(code: string): KeyAction | null {
 }
 
 export function isSystemAction(action: KeyAction): action is SystemAction {
-  return action === 'pause' || action === 'restart'
+  return action === 'pause' || action === 'restart' || action === 'mute'
 }

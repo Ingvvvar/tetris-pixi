@@ -35,6 +35,8 @@ import {
 } from '../core/machine'
 import { advanceFrame } from '../core/loop'
 import { commandBridge, gameBridge, type UiAction } from '../bridge'
+import { createGameAudio } from '../audio/sfx'
+import type { AudioCounters } from '../audio/engine'
 import { createInput, type SystemAction } from '../input'
 import { buildSnapshot, diffSnapshots, type UiSnapshot } from '../uiSync'
 import { computeLayout } from './layout'
@@ -92,6 +94,10 @@ export interface GameDebug {
   readonly dispatchCount: number
   /** Current letterbox scale (CP4): getCellPx() === CELL_SIZE * scale. */
   readonly scale: number
+  /** Audio-graph leak instrumentation (phase 7 CP2 gate). */
+  readonly audioCounters: AudioCounters
+  /** Last played SFX names (newest last) — priority/limiter verification. */
+  readonly audioLog: readonly string[]
 }
 
 /** Dev handle: live state of the CURRENT session (null in menu) + debug. */
@@ -229,6 +235,11 @@ export async function createGameApp(
   let accumulatorMs = 0
   const pendingCommands: Command[] = []
 
+  // Audio (phase 7): a pure subscriber — reads events, never touches the
+  // state. No AudioContext exists until unlock() fires from a user gesture
+  // (StrictMode twin stays inert); destroy() below closes it.
+  const audio = createGameAudio()
+
   /** Derived UI phase — never stored (single source of truth: the session). */
   const phase = (): GamePhase => (session === null ? 'menu' : session.status)
 
@@ -281,6 +292,7 @@ export async function createGameApp(
       case 'start':
       case 'restart':
         startSession()
+        audio.onAction('start')
         break
       case 'pause': {
         if (session) {
@@ -296,28 +308,58 @@ export async function createGameApp(
           // adapters' own hygiene; manual pause paths need it explicitly.
           input.abortGesture()
           pauseGame(session)
+          // Dispatch channel (phase 7): statusChanged never flows through
+          // tickGame, so the pause blip must be fed here. Plays on the blur
+          // autopause too — the context suspends in background anyway.
+          audio.onAction('pause')
         }
         break
       }
       case 'resume':
-        if (session) resumeGame(session)
+        if (session) {
+          resumeGame(session)
+          audio.onAction('resume')
+        }
         break
       case 'quitToMenu':
         session = null
         input.reset()
         pendingCommands.length = 0
+        audio.onAction('quitToMenu') // menu jingle: reachable only post-unlock
         break
       // 'gameOver' is excluded by the throw above (type-narrowed away).
     }
     syncToReact({ full: true }) // dispatch always emits a FULL snapshot (HMR recovery)
   }
 
-  /** Esc/P toggle pause; Enter restarts from gameover and starts from menu. */
+  const toggleMute = (): void => {
+    gameBridge.emit('muteChanged', audio.toggleMuted())
+  }
+
+  /**
+   * Esc/P toggle pause; Enter restarts from gameover / starts from menu;
+   * M toggles mute. Exhaustive switch (never-check): a future SystemAction
+   * that misses a branch must fail tsc, not fall into a restart (the review
+   * caught exactly that trap in the old if/else). Every system key is a user
+   * gesture — the unlock() here also revives an iOS context suspended by a
+   * background autopause.
+   */
   const onSystemKey = (action: SystemAction): void => {
-    if (action === 'pause') {
-      dispatch(phase() === 'paused' ? 'resume' : 'pause')
-    } else {
-      dispatch(phase() === 'menu' ? 'start' : 'restart')
+    audio.unlock()
+    switch (action) {
+      case 'pause':
+        dispatch(phase() === 'paused' ? 'resume' : 'pause')
+        break
+      case 'restart':
+        dispatch(phase() === 'menu' ? 'start' : 'restart')
+        break
+      case 'mute':
+        toggleMute()
+        break
+      default: {
+        const exhaustive: never = action
+        throw new Error(`onSystemKey: unhandled action ${String(exhaustive)}`)
+      }
     }
   }
 
@@ -332,7 +374,9 @@ export async function createGameApp(
   const input = createInput(app.canvas, push, () => CELL_SIZE * scale, onSystemKey)
 
   const offUiAction = commandBridge.on('uiAction', (action) => {
+    audio.unlock() // every uiAction originates from a user gesture (click/tap)
     if (action === 'hold') push('hold')
+    else if (action === 'toggleMute') toggleMute()
     else dispatch(action)
   })
 
@@ -361,6 +405,7 @@ export async function createGameApp(
       for (let i = 0; i < frame.ticks; i++) {
         const buffered = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
         const events = tickGame(session, [...buffered, ...input.tickDas()])
+        audio.onTickEvents(events) // phase 7: audio is a pure event subscriber
         for (const event of events) {
           if (STATS_IMPACT_EVENTS.has(event.type)) impact = true
         }
@@ -386,6 +431,7 @@ export async function createGameApp(
       window.removeEventListener('blur', onWindowBlur)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       input.destroy()
+      audio.destroy() // closes the AudioContext (if unlock ever created one)
       app.destroy(true, { children: true })
     },
   }
@@ -412,10 +458,19 @@ export async function createGameApp(
         get scale() {
           return scale
         },
+        get audioCounters() {
+          return audio.counters
+        },
+        get audioLog() {
+          return audio.playedLog
+        },
       },
     }
   }
 
   syncToReact({ full: true }) // initial full sync (App subscribed during init's await)
+  // AFTER the React subscription window (init's await): the reload-with-
+  // muted=1 case must reach the HUD button, not vanish pre-subscription.
+  gameBridge.emit('muteChanged', audio.isMuted())
   return gameApp
 }

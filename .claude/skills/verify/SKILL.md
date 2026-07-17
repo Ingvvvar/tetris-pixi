@@ -126,6 +126,29 @@ its start (pause the game, or quit+start a fresh session via
   (Space/rotate/hold) stay latched until a real keyup — a keydown for a code
   still in the down-set must do nothing (anti phantom hard drop).
 
+## Audio (phase 7)
+
+- The AudioContext exists ONLY after a TRUSTED gesture (real
+  `page.keyboard.press` / click — synthetic dispatchEvent does NOT unlock;
+  once unlocked, synthetic keys drive sounds fine). Before any gesture
+  `__GAME__.debug.audioCounters` must be all zeros (StrictMode invariant).
+- **Leak gate**: `__GAME__.debug.audioCounters = {created, disposed,
+  active}` counts WebAudio NODES. After any SFX storm + a settle wait
+  (≥1.3s — the longest envelope is gameOver ~0.78s): `active === 0` and
+  `created === disposed`, with the numbers reported (e.g. 99→99). A growing
+  gap = a leaking graph.
+- `__GAME__.debug.audioLog` — ring of last played SFX names. Pin policies
+  with it: a hard drop logs 'hardDrop' and NO 'lock' in the same batch;
+  a Tetris under held soft drop MUST log 'tetris' (the priority limiter
+  protects jingles from fx floods); Esc logs 'pauseBlip'/'resumeBlip';
+  quitToMenu logs 'menu'. fx voices (move/rotate/softDrop/lock) are
+  throttled 35ms per name — back-to-back same-name calls drop silently
+  (commands still apply; only the SOUND is throttled).
+- Mute: KeyM toggles (and must NOT restart — pin score/tickCount);
+  localStorage 'tetris-muted'; the HUD 🔊/🔇 button drops focus after a
+  click, so the next Space hard-drops instead of re-clicking the button;
+  a reload with muted=1 shows 🔇 (initial muteChanged after subscription).
+
 ## Check
 
 - `browser_console_messages` (level warning, all: true) must show 0

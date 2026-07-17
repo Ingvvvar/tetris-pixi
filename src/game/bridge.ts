@@ -56,6 +56,8 @@ export interface GameEvents extends Record<string, unknown> {
   statsChanged: { score: number; lines: number; level: number }
   queueChanged: readonly PieceId[]
   holdChanged: { pieceId: PieceId | null; holdUsed: boolean }
+  /** Emitted AFTER React subscribes (init) and on every toggle (phase 7). */
+  muteChanged: boolean
 }
 
 /**
@@ -63,7 +65,14 @@ export interface GameEvents extends Record<string, unknown> {
  * (HUD hold-slot tap, SPEC §9.2) routed through the same gated sink as the
  * input adapters; the rest are phase-machine actions.
  */
-export type UiAction = 'start' | 'pause' | 'resume' | 'restart' | 'quitToMenu' | 'hold'
+export type UiAction =
+  | 'start'
+  | 'pause'
+  | 'resume'
+  | 'restart'
+  | 'quitToMenu'
+  | 'hold'
+  | 'toggleMute'
 
 export interface UiCommands extends Record<string, unknown> {
   uiAction: UiAction

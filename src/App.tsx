@@ -20,6 +20,7 @@ export default function App() {
   const [stats, setStats] = useState<HudStats>({ score: 0, lines: 0, level: 1 })
   const [queue, setQueue] = useState<readonly PieceId[]>([])
   const [hold, setHold] = useState<HudHold>({ pieceId: null, holdUsed: false })
+  const [muted, setMuted] = useState(false)
 
   useEffect(() => {
     const offs = [
@@ -27,6 +28,7 @@ export default function App() {
       gameBridge.on('statsChanged', setStats),
       gameBridge.on('queueChanged', setQueue),
       gameBridge.on('holdChanged', setHold),
+      gameBridge.on('muteChanged', setMuted),
     ]
     return () => {
       for (const off of offs) off()
@@ -47,8 +49,10 @@ export default function App() {
           stats={stats}
           queue={queue}
           hold={hold}
+          muted={muted}
           onHold={() => send('hold')}
           onPause={() => send('pause')}
+          onToggleMute={() => send('toggleMute')}
         />
       )}
       {phase === 'menu' && <MenuOverlay onPlay={() => send('start')} />}

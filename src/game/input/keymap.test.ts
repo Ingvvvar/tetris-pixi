@@ -29,6 +29,7 @@ describe('keyToAction (SPEC §9.1, by event.code)', () => {
     ['Escape', 'pause'],
     ['KeyP', 'pause'],
     ['Enter', 'restart'],
+    ['KeyM', 'mute'],
   ]
 
   it.each(systemCases)('maps the phase-6 system key %s → %s', (code, action) => {
@@ -44,6 +45,7 @@ describe('keyToAction (SPEC §9.1, by event.code)', () => {
   it('classifies system vs game actions in both directions', () => {
     expect(isSystemAction('pause')).toBe(true)
     expect(isSystemAction('restart')).toBe(true)
+    expect(isSystemAction('mute')).toBe(true)
     const game: InputAction[] = [
       'left',
       'right',
