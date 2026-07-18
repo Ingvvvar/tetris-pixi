@@ -149,6 +149,42 @@ its start (pause the game, or quit+start a fresh session via
   click, so the next Space hard-drops instead of re-clicking the button;
   a reload with muted=1 shows 🔇 (initial muteChanged after subscription).
 
+## Effects (phase 7 CP3)
+
+- Pure logic (`render/collapse.ts`, `shake.ts`, `particles.ts`, `effectPlan.ts`)
+  is unit-tested; the Pixi layer (`render/effects.ts`) is browser-verified here.
+  `effects.onTickEvents(events)` is a pure event SUBSCRIBER (like audio) —
+  nothing leaks into core, determinism untouched.
+- `__GAME__.debug.activeParticles` — live shard count (pool 768). A single
+  Tetris = 40 cells × 6 shards = 240; back-to-back clears overlap up to the cap.
+- **FPS gate (the CP3 checkpoint gate — NOT a "≥55 fps" threshold, which is
+  vacuous on a 120 Hz display)**: collect per-frame `deltaMS` via
+  `requestAnimationFrame` for ~3 s IDLE (playing, no clears) → the median is the
+  display period; then ~3 s under a clear STORM (drive back-to-back Tetrises by
+  rewriting the board + a vertical I into col 9 and `debug.enqueue('hardDrop')`
+  every ~130 ms, sampling `activeParticles`). PASS = storm median within ±10 % of
+  the baseline median, ZERO storm frames > 1.5× the display period, and
+  `tickCount` still grows ~60/s in both windows (accumulator not banking).
+  Report the numbers. Last run (120 Hz Mac): period 8.3 ms, storm median 8.3 ms
+  (ratio 1.0), 0 long frames, particles peak 766, tick 59.95→59.96/s.
+- **Shake acceptance**: only Tetris shakes; `wellRoot` (= `stage.children[0]
+  .children[0]`) jitters ~300 ms/3 px and must return to EXACTLY `(CONTENT_PAD,
+  CONTENT_PAD)` = `(4, 4)` after decay (strict base+offset, never `+=` — a float
+  residue would permanently displace the well). Sample `wellRoot.position` across
+  ~250 ms during the shake (nonzero), then after ~400 ms (exactly 4,4).
+- **Collapse acceptance** must include a NON-ADJACENT clear (e.g. rows `[1,4]`):
+  a vertical I in col 9 over garbage completing only rows 1 and 4. Surviving rows
+  slide down from their pre-clear position over ~120 ms; the active piece and
+  ghost are drawn WITHOUT the offset (by design). Overlapping collapses (clear
+  during a live collapse) sum, they do not snap.
+- **Mask**: the effect layer is masked to the well rectangle — shards from a
+  bottom-row clear clip at the neon frame, NOT at the canvas edge ~4 logical px
+  below it on the letterbox-fitted axis. Verify shards do not spill outside the
+  well.
+- Screenshots via `renderer.extract.base64(app.stage)` (deterministic) tiled into
+  a second page — `browser_take_screenshot` writes into the repo; keep frames in
+  the session scratchpad.
+
 ## Check
 
 - `browser_console_messages` (level warning, all: true) must show 0

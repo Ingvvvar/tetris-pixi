@@ -15,6 +15,8 @@ import {
   STATS_EMIT_MIN_INTERVAL_MS,
   VISIBLE_ROWS,
 } from '../core/constants'
+import { boardRowToScreenY, PEEK_HEIGHT, WELL_HEIGHT, WELL_WIDTH } from './geometry'
+import { createEffects } from './effects'
 import {
   createGame,
   dropRow,
@@ -41,11 +43,6 @@ import { createInput, type SystemAction } from '../input'
 import { buildSnapshot, diffSnapshots, type UiSnapshot } from '../uiSync'
 import { computeLayout } from './layout'
 
-/** Logical size of the visible well in pixels. */
-export const WELL_WIDTH = BOARD_COLS * CELL_SIZE
-export const WELL_HEIGHT = VISIBLE_ROWS * CELL_SIZE
-/** Height of the dimmed buffer strip drawn above the well. */
-export const PEEK_HEIGHT = PEEK_ROWS * CELL_SIZE
 /** Logical padding inside the scene so the 2px well stroke is never clipped. */
 const CONTENT_PAD = 4
 /** Logical content size fed to the letterbox fit (CP4). */
@@ -98,6 +95,8 @@ export interface GameDebug {
   readonly audioCounters: AudioCounters
   /** Last played SFX names (newest last) — priority/limiter verification. */
   readonly audioLog: readonly string[]
+  /** Live shard-particle count (phase 7 CP3: FPS-storm instrumentation). */
+  readonly activeParticles: number
 }
 
 /** Dev handle: live state of the CURRENT session (null in menu) + debug. */
@@ -110,15 +109,6 @@ export interface GameApp {
   app: Application
   devHook?: DevHook
   destroy(): void
-}
-
-/**
- * The ONLY place where bottom-based board rows flip into top-based screen Y
- * (SPEC §1: the indexing convention must not leak). Row 21 (the top peek row)
- * maps to screen 0; rows above the peek strip are simply not drawn.
- */
-function boardRowToScreenY(row: number): number {
-  return (VISIBLE_ROWS + PEEK_ROWS - 1 - row) * CELL_SIZE
 }
 
 /** Well frame around the visible rows + grid, with a dimmed peek strip above. */
@@ -135,10 +125,10 @@ function createWellBackdrop(): Graphics {
   return g
 }
 
-function drawCell(g: Graphics, col: number, row: number, pieceId: PieceId): void {
+function drawCell(g: Graphics, col: number, row: number, pieceId: PieceId, yOffsetPx = 0): void {
   if (row >= VISIBLE_ROWS + PEEK_ROWS) return
   const alpha = row >= VISIBLE_ROWS ? PEEK_ALPHA : 1
-  g.rect(col * CELL_SIZE + 1, boardRowToScreenY(row) + 1, CELL_SIZE - 2, CELL_SIZE - 2)
+  g.rect(col * CELL_SIZE + 1, boardRowToScreenY(row) + 1 + yOffsetPx, CELL_SIZE - 2, CELL_SIZE - 2)
     .fill({ color: PIECE_COLORS[pieceId], alpha })
 }
 
@@ -148,13 +138,24 @@ function drawGhostCell(g: Graphics, col: number, row: number, pieceId: PieceId):
     .stroke({ width: 1.5, color: PIECE_COLORS[pieceId], alpha: GHOST_ALPHA })
 }
 
-/** Redraws the locked stack, the ghost and the active piece from the core state. */
-function redrawPieces(g: Graphics, game: GameState): void {
+/**
+ * Redraws the locked stack, the ghost and the active piece from the core
+ * state. `rowYOffsetPx` (phase 7 CP3) shifts STACK rows only — during the
+ * collapse animation surviving rows slide down from their pre-clear
+ * position; the active piece and ghost stay unshifted (deliberate,
+ * reviewed plan: they live in post-clear coordinates already).
+ */
+function redrawPieces(
+  g: Graphics,
+  game: GameState,
+  rowYOffsetPx?: (row: number) => number,
+): void {
   g.clear()
   for (let row = 0; row < VISIBLE_ROWS + PEEK_ROWS; row++) {
+    const yOffset = rowYOffsetPx === undefined ? 0 : rowYOffsetPx(row)
     for (let col = 0; col < BOARD_COLS; col++) {
       const id = getCell(game.board, col, row)
-      if (isPieceId(id)) drawCell(g, col, row, id)
+      if (isPieceId(id)) drawCell(g, col, row, id, yOffset)
     }
   }
   if (game.active) {
@@ -203,6 +204,10 @@ export async function createGameApp(
   wellRoot.addChild(createWellBackdrop())
   const piecesLayer = new Graphics()
   wellRoot.addChild(piecesLayer)
+  // Effects (phase 7 CP3): pooled shards + additive flashes above the
+  // pieces, masked to the well rectangle. A pure event subscriber.
+  const effects = createEffects(app.renderer)
+  wellRoot.addChild(effects.root)
   scene.addChild(wellRoot)
   app.stage.addChild(scene)
 
@@ -275,6 +280,7 @@ export async function createGameApp(
     input.reset()
     pendingCommands.length = 0 // stale commands must not reach the new game's first tick
     accumulatorMs = 0
+    effects.reset() // a shake/collapse mid-flight must not bleed into the new game
     session = createGame(devSeed ?? freshSeed())
   }
 
@@ -325,6 +331,7 @@ export async function createGameApp(
         session = null
         input.reset()
         pendingCommands.length = 0
+        effects.reset() // the menu well is empty: no orphaned shards/shake
         audio.onAction('quitToMenu') // menu jingle: reachable only post-unlock
         break
       // 'gameOver' is excluded by the throw above (type-narrowed away).
@@ -406,15 +413,24 @@ export async function createGameApp(
         const buffered = i === 0 ? pendingCommands.splice(0, pendingCommands.length) : []
         const events = tickGame(session, [...buffered, ...input.tickDas()])
         audio.onTickEvents(events) // phase 7: audio is a pure event subscriber
+        effects.onTickEvents(events) // phase 7 CP3: so are the effects
         for (const event of events) {
           if (STATS_IMPACT_EVENTS.has(event.type)) impact = true
         }
       }
     }
+    // Effects advance on FRAME time (render-side animation, not game time),
+    // but freeze while paused — the pause overlay must show a still well.
+    // After game over they keep settling (shards fall out); in the menu the
+    // dispatch path has already reset them, so updating is a no-op.
+    if (session === null || session.status !== 'paused') effects.update(ticker.deltaMS)
+    // Screen shake: strictly base+offset, never `+=` — the well must sit at
+    // EXACTLY (CONTENT_PAD, CONTENT_PAD) once the shake has decayed.
+    wellRoot.position.set(CONTENT_PAD + effects.shakeX, CONTENT_PAD + effects.shakeY)
     // Every frame, not only ticking ones: debug.lockAndSpawn (dev) mutates
     // the session outside the tick path, and the diff is cheap.
     syncToReact({ forceStats: impact })
-    if (session !== null) redrawPieces(piecesLayer, session)
+    if (session !== null) redrawPieces(piecesLayer, session, effects.rowYOffsetPx)
     else piecesLayer.clear() // the menu well is empty, not the last game's frame
   }
   app.ticker.add(gameLoop)
@@ -432,6 +448,7 @@ export async function createGameApp(
       document.removeEventListener('visibilitychange', onVisibilityChange)
       input.destroy()
       audio.destroy() // closes the AudioContext (if unlock ever created one)
+      effects.destroy() // detaches its containers and frees the shard texture
       app.destroy(true, { children: true })
     },
   }
@@ -463,6 +480,9 @@ export async function createGameApp(
         },
         get audioLog() {
           return audio.playedLog
+        },
+        get activeParticles() {
+          return effects.activeParticles
         },
       },
     }
