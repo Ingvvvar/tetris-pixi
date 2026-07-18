@@ -36,7 +36,26 @@ function osc(ctx: AudioContext, type: OscillatorType, freq: number): OscillatorN
   return node
 }
 
-/** Short blip: freq → freqTo sweep with an exponential fade over `dur`. */
+/**
+ * Short attack ramp (s). A soft rise from ~0 to peak replaces the old instant
+ * `setValueAtTime(gain, t)` onset, which produced a digital click on every
+ * voice (worst on square/saw). This is the single biggest polish win and is
+ * applied by every helper/voice below.
+ */
+const ATTACK_S = 0.003
+
+/**
+ * Cleanup contract (engine.ts): EVERY OscillatorNode a voice creates MUST be
+ * returned in `sources` (the engine start/stops and disconnects exactly those,
+ * plus `out`, on the last source's `ended`). Intermediate GainNodes created
+ * inside build() are NOT returned, NOT counted by the leak instrumentation,
+ * and are garbage-collected once the oscillators + `out` disconnect (the CP2
+ * leak gate stays valid — richer voices add only such throwaway gain nodes).
+ * All sources are stopped at the same `stopAt`, so it must sit past the point
+ * where every envelope has faded to ~0 (else stopping clicks).
+ */
+
+/** Short pip: freq→freqTo exponential sweep with an attack + exponential fade. */
 function blip(
   cls: VoiceSpec['class'],
   type: OscillatorType,
@@ -52,106 +71,238 @@ function blip(
       const o = osc(ctx, type, freq)
       o.frequency.exponentialRampToValueAtTime(Math.max(freqTo, 1), t + dur)
       o.connect(out)
-      out.gain.setValueAtTime(gain, t)
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(gain, t + ATTACK_S)
       out.gain.exponentialRampToValueAtTime(0.001, t + dur)
       return { sources: [o], stopAt: t + dur + 0.02 }
     },
   }
 }
 
-/** Note sequence on one oscillator (jingles). */
-function notes(
+/**
+ * Melodic arpeggio: one lead oscillator stepping through `freqs` with a soft
+ * octave-up shimmer layer (unless `octave: false`) and per-note articulation
+ * (a small dip-then-reattack at each step) so the notes speak instead of
+ * smearing into one continuous tone. Used by the clears / level-up / start /
+ * menu family so they share one instrument.
+ */
+function arp(
+  cls: VoiceSpec['class'],
   type: OscillatorType,
   freqs: number[],
   noteDur: number,
   gain: number,
+  opts: { octave?: boolean; tail?: number } = {},
 ): VoiceSpec {
+  const octave = opts.octave ?? true
+  const tail = opts.tail ?? 0.12
   return {
-    class: 'jingle',
+    class: cls,
     build(ctx, out) {
       const t = ctx.currentTime
-      const o = osc(ctx, type, freqs[0])
-      freqs.forEach((freq, i) => o.frequency.setValueAtTime(freq, t + i * noteDur))
       const total = freqs.length * noteDur
-      o.connect(out)
-      out.gain.setValueAtTime(gain, t)
-      out.gain.setValueAtTime(gain, t + total - noteDur * 0.4)
-      out.gain.exponentialRampToValueAtTime(0.001, t + total + 0.12)
-      return { sources: [o], stopAt: t + total + 0.14 }
+      const sources: OscillatorNode[] = []
+      if (octave) {
+        const high = osc(ctx, type, freqs[0] * 2)
+        const highGain = ctx.createGain()
+        highGain.gain.value = 0.2 // shimmer sits under the lead; enveloped by out.gain
+        high.connect(highGain)
+        highGain.connect(out)
+        freqs.forEach((f, i) => high.frequency.setValueAtTime(f * 2, t + i * noteDur))
+        sources.push(high)
+      }
+      const lead = osc(ctx, type, freqs[0])
+      lead.connect(out)
+      freqs.forEach((f, i) => {
+        const nt = t + i * noteDur
+        lead.frequency.setValueAtTime(f, nt)
+        if (i === 0) {
+          out.gain.setValueAtTime(0.0001, nt)
+          out.gain.linearRampToValueAtTime(gain, nt + ATTACK_S)
+        } else {
+          out.gain.linearRampToValueAtTime(gain * 0.55, nt) // dip into the note…
+          out.gain.linearRampToValueAtTime(gain, nt + ATTACK_S) // …then re-attack
+        }
+      })
+      out.gain.setValueAtTime(gain, t + total - noteDur * 0.3)
+      out.gain.exponentialRampToValueAtTime(0.001, t + total + tail)
+      sources.push(lead)
+      return { sources, stopAt: t + total + tail + 0.02 }
     },
   }
 }
 
+// Scale reference (C major, Hz): A3 220 · C4 261.6 · D4 293.7 · E4 329.6 ·
+// F4 349.2 · G4 392 · A4 440 · C5 523.3 · E5 659.3 · G5 784 · C6 1046.5 ·
+// G6 1568. The musical voices share this so they read as one instrument.
 export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
-  move: blip('fx', 'triangle', 220, 180, 0.035, 0.22),
-  rotate: blip('fx', 'triangle', 340, 400, 0.04, 0.28),
-  softDrop: blip('fx', 'sine', 150, 130, 0.03, 0.12),
-  lock: blip('fx', 'square', 190, 160, 0.045, 0.3),
-  hardDrop: {
-    class: 'jingle',
+  // --- fx: short, per-name throttled; kept quiet because they repeat ---
+  move: blip('fx', 'triangle', 205, 172, 0.028, 0.14),
+  rotate: blip('fx', 'triangle', 360, 470, 0.042, 0.2),
+  softDrop: blip('fx', 'sine', 150, 132, 0.03, 0.12),
+  // A soft "tok" seat (not the old buzzy square): a fast pitch-drop body plus a
+  // tiny high transient for definition. Plays on every piece → mild, low-fatigue.
+  lock: {
+    class: 'fx',
     build(ctx, out) {
       const t = ctx.currentTime
-      const sweep = osc(ctx, 'sawtooth', 230)
-      sweep.frequency.exponentialRampToValueAtTime(60, t + 0.09)
-      const thump = osc(ctx, 'sine', 90)
-      thump.frequency.exponentialRampToValueAtTime(45, t + 0.1)
-      sweep.connect(out)
-      thump.connect(out)
-      out.gain.setValueAtTime(0.5, t)
-      out.gain.exponentialRampToValueAtTime(0.001, t + 0.11)
-      // thump is last: it is the longest and drives the cleanup of both.
-      return { sources: [sweep, thump], stopAt: t + 0.12 }
+      const body = osc(ctx, 'triangle', 220)
+      body.frequency.exponentialRampToValueAtTime(110, t + 0.045)
+      body.connect(out)
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.24, t + 0.002)
+      out.gain.exponentialRampToValueAtTime(0.001, t + 0.05)
+      const tick = osc(ctx, 'sine', 1180)
+      const tickGain = ctx.createGain()
+      tickGain.gain.setValueAtTime(0.0001, t)
+      tickGain.gain.linearRampToValueAtTime(0.1, t + 0.001)
+      tickGain.gain.exponentialRampToValueAtTime(0.001, t + 0.018)
+      tick.connect(tickGain)
+      tickGain.connect(out)
+      return { sources: [tick, body], stopAt: t + 0.07 }
     },
   },
-  // Line-clear pitch grows with the count (SPEC §11).
-  clear1: notes('triangle', [392, 523], 0.07, 0.4),
-  clear2: notes('triangle', [440, 587, 659], 0.07, 0.42),
-  clear3: notes('triangle', [494, 659, 740], 0.07, 0.44),
+
+  // Line clears: rising major arpeggios; pitch, brightness and level grow with
+  // the count so more lines reads as a bigger reward.
+  clear1: arp('jingle', 'triangle', [392.0, 523.3], 0.075, 0.34), // G4 C5
+  clear2: arp('jingle', 'triangle', [523.3, 659.3, 784.0], 0.075, 0.4), // C5 E5 G5
+  clear3: arp('jingle', 'triangle', [659.3, 784.0, 1046.5], 0.075, 0.44), // E5 G5 C6
+
+  // Tetris: the signature — a full ascending C-major arpeggio with a detuned
+  // saw shimmer and a high "shine" sweep on top; brightest, loudest, longest.
   tetris: {
     class: 'jingle',
     build(ctx, out) {
       const t = ctx.currentTime
-      const lead = osc(ctx, 'square', 523)
-      ;[523, 659, 784, 1047].forEach((f, i) => lead.frequency.setValueAtTime(f, t + i * 0.09))
-      const shine = osc(ctx, 'sawtooth', 1047)
-      shine.frequency.setValueAtTime(1047, t + 0.27)
-      shine.frequency.exponentialRampToValueAtTime(1568, t + 0.44)
+      const seq = [523.3, 659.3, 784.0, 1046.5] // C5 E5 G5 C6
+      const nd = 0.085
+      const total = seq.length * nd
+      // lead + detuned-saw shimmer share a leadGain (the arp envelope); the
+      // shine has its OWN gain so the lead's release doesn't cut it short.
+      const leadGain = ctx.createGain()
+      leadGain.connect(out)
+      const lead = osc(ctx, 'triangle', seq[0])
+      lead.connect(leadGain)
+      const shimmer = osc(ctx, 'sawtooth', seq[0])
+      shimmer.detune.value = 8
+      const shimmerGain = ctx.createGain()
+      shimmerGain.gain.value = 0.35
+      shimmer.connect(shimmerGain)
+      shimmerGain.connect(leadGain)
+      seq.forEach((f, i) => {
+        const nt = t + i * nd
+        lead.frequency.setValueAtTime(f, nt)
+        shimmer.frequency.setValueAtTime(f, nt)
+        if (i === 0) {
+          leadGain.gain.setValueAtTime(0.0001, nt)
+          leadGain.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
+        } else {
+          leadGain.gain.linearRampToValueAtTime(0.28, nt)
+          leadGain.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
+        }
+      })
+      leadGain.gain.setValueAtTime(0.5, t + total - nd * 0.3)
+      leadGain.gain.exponentialRampToValueAtTime(0.001, t + total + 0.22)
+      const shine = osc(ctx, 'triangle', 1046.5)
+      shine.frequency.setValueAtTime(1046.5, t + total)
+      shine.frequency.exponentialRampToValueAtTime(1568.0, t + total + 0.18)
       const shineGain = ctx.createGain()
-      shineGain.gain.setValueAtTime(0, t)
-      shineGain.gain.setValueAtTime(0.18, t + 0.27)
-      shineGain.gain.exponentialRampToValueAtTime(0.001, t + 0.48)
+      shineGain.gain.setValueAtTime(0.0001, t)
+      shineGain.gain.setValueAtTime(0.0001, t + total)
+      shineGain.gain.linearRampToValueAtTime(0.16, t + total + 0.03)
+      shineGain.gain.exponentialRampToValueAtTime(0.001, t + total + 0.24)
       shine.connect(shineGain)
       shineGain.connect(out)
-      lead.connect(out)
-      out.gain.setValueAtTime(0.5, t)
-      out.gain.setValueAtTime(0.5, t + 0.34)
-      out.gain.exponentialRampToValueAtTime(0.001, t + 0.5)
-      return { sources: [shine, lead], stopAt: t + 0.52 }
+      return { sources: [lead, shimmer, shine], stopAt: t + total + 0.28 }
     },
   },
-  levelUp: notes('triangle', [392, 523, 659, 784], 0.08, 0.42),
-  hold: blip('jingle', 'sine', 520, 360, 0.08, 0.3),
+
+  // Level up: a stepwise rising run G4→G5 with the octave shimmer and a longer
+  // tail — an "arrival", distinct in contour from the fast Tetris arpeggio.
+  levelUp: arp('jingle', 'triangle', [392.0, 523.3, 659.3, 784.0], 0.09, 0.42, { tail: 0.2 }),
+
+  // Hold: a neutral two-way "flip" (down then slightly up), non-melodic so it
+  // never reads as a clear/reward.
+  hold: {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const o = osc(ctx, 'sine', 470)
+      o.frequency.setValueAtTime(470, t)
+      o.frequency.exponentialRampToValueAtTime(358, t + 0.045)
+      o.frequency.exponentialRampToValueAtTime(430, t + 0.09)
+      o.connect(out)
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.26, t + 0.003)
+      out.gain.exponentialRampToValueAtTime(0.001, t + 0.1)
+      return { sources: [o], stopAt: t + 0.12 }
+    },
+  },
+
+  // Hard drop: a weighty slam — a deep sine body (the weight) plus a short
+  // bright impact transient, low in the mix. Body over squeal.
+  hardDrop: {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const thump = osc(ctx, 'sine', 120)
+      thump.frequency.exponentialRampToValueAtTime(42, t + 0.14)
+      thump.connect(out)
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.48, t + 0.002)
+      out.gain.exponentialRampToValueAtTime(0.001, t + 0.16)
+      const impact = osc(ctx, 'triangle', 300)
+      impact.frequency.exponentialRampToValueAtTime(90, t + 0.06)
+      const impactGain = ctx.createGain()
+      impactGain.gain.setValueAtTime(0.0001, t)
+      impactGain.gain.linearRampToValueAtTime(0.26, t + 0.002)
+      impactGain.gain.exponentialRampToValueAtTime(0.001, t + 0.07)
+      impact.connect(impactGain)
+      impactGain.connect(out)
+      return { sources: [impact, thump], stopAt: t + 0.18 }
+    },
+  },
+
+  // Game over: a slow descending minor arpeggio A4→A3 with a sine octave-below
+  // body and a gentle vibrato, long soft fade — closure.
   gameOver: {
     class: 'jingle',
     build(ctx, out) {
       const t = ctx.currentTime
-      const o = osc(ctx, 'sawtooth', 420)
-      o.frequency.exponentialRampToValueAtTime(52, t + 0.7)
-      const wobble = osc(ctx, 'sine', 8)
-      const wobbleGain = ctx.createGain()
-      wobbleGain.gain.value = 26
-      wobble.connect(wobbleGain)
-      wobbleGain.connect(o.frequency)
-      o.connect(out)
-      out.gain.setValueAtTime(0.42, t)
-      out.gain.exponentialRampToValueAtTime(0.001, t + 0.75)
-      return { sources: [wobble, o], stopAt: t + 0.78 }
+      const seq = [440.0, 349.2, 293.7, 220.0] // A4 F4 D4 A3
+      const nd = 0.2
+      const total = seq.length * nd
+      const lead = osc(ctx, 'triangle', seq[0])
+      lead.connect(out)
+      const body = osc(ctx, 'sine', seq[0] / 2)
+      const bodyGain = ctx.createGain()
+      bodyGain.gain.value = 0.4
+      body.connect(bodyGain)
+      bodyGain.connect(out)
+      seq.forEach((f, i) => {
+        const nt = t + i * nd
+        lead.frequency.setValueAtTime(f, nt)
+        body.frequency.setValueAtTime(f / 2, nt)
+      })
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.4, t + 0.006)
+      out.gain.setValueAtTime(0.4, t + total - nd * 0.5)
+      out.gain.exponentialRampToValueAtTime(0.001, t + total + 0.12)
+      const vib = osc(ctx, 'sine', 5)
+      const vibGain = ctx.createGain()
+      vibGain.gain.value = 5
+      vib.connect(vibGain)
+      vibGain.connect(lead.frequency)
+      return { sources: [vib, body, lead], stopAt: t + total + 0.16 }
     },
   },
-  start: notes('triangle', [523, 659, 784, 1047], 0.11, 0.4),
-  menu: notes('triangle', [659, 523], 0.11, 0.3),
-  pauseBlip: blip('jingle', 'sine', 600, 400, 0.07, 0.28),
-  resumeBlip: blip('jingle', 'sine', 400, 600, 0.07, 0.28),
+
+  // Phase jingles — same instrument family, each a short functional gesture.
+  start: arp('jingle', 'triangle', [523.3, 659.3, 784.0, 1046.5], 0.1, 0.4), // rising welcome
+  menu: arp('jingle', 'triangle', [659.3, 523.3], 0.11, 0.3, { octave: false }), // descending "home"
+  pauseBlip: blip('jingle', 'sine', 620, 440, 0.08, 0.26),
+  resumeBlip: blip('jingle', 'sine', 440, 620, 0.08, 0.26),
 }
 
 /**
