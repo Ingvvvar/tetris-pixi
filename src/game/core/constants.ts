@@ -104,7 +104,7 @@ export const STATS_EMIT_MIN_INTERVAL_MS = 100
 // --- PRNG ---
 export const DEFAULT_SEED = 0x7e7215
 
-// --- Rendering (placeholder well, sized properly in phase 6) ---
+// --- Rendering ---
 export const CELL_SIZE = 24
 /**
  * Buffer rows shown (dimmed) above the visible zone. Phase 2 has no gravity,
@@ -113,13 +113,18 @@ export const CELL_SIZE = 24
  */
 export const PEEK_ROWS = 2
 
-/** Piece id → placeholder hex color (SPEC §2; final palette is the polish phase). */
+/**
+ * Piece id → hex color (SPEC §2, final neon palette). Canonical guideline hues
+ * (players expect I-cyan / O-yellow / …), tuned to a cohesive neon set that
+ * reads on the #0a0a12 well and holds its color under the additive glow layer
+ * (phase 7 CP4) rather than blowing out to white.
+ */
 export const PIECE_COLORS: Readonly<Record<PieceId, number>> = {
-  1: 0x00e5ff, // I — cyan
-  2: 0xffd500, // O — yellow
-  3: 0xb36bff, // T — purple
-  4: 0x2eff7b, // S — green
-  5: 0xff3355, // Z — red
-  6: 0x3366ff, // J — blue
-  7: 0xff9933, // L — orange
+  1: 0x22e0ff, // I — cyan
+  2: 0xffd23e, // O — amber
+  3: 0xb35cff, // T — violet
+  4: 0x3be86b, // S — green
+  5: 0xff4d6a, // Z — rose-red
+  6: 0x4d7cff, // J — electric blue
+  7: 0xff9d3c, // L — orange
 }

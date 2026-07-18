@@ -4,7 +4,7 @@
 // UI phase is DERIVED (`null` ⟺ menu, else session.status) and never stored.
 // React never touches any of this directly — events/actions cross bridge.ts.
 
-import { Application, Container, Graphics, type Ticker } from 'pixi.js'
+import { Application, BlurFilter, Container, Graphics, Rectangle, type Ticker } from 'pixi.js'
 import { getCell, pieceCells } from '../core/board'
 import { isPieceId, type PieceId } from '../core/pieces'
 import {
@@ -55,7 +55,26 @@ const GRID_LINE = 0x2a3550
 /** Cells in the buffer strip are dimmed to read as "outside the visible zone". */
 const PEEK_ALPHA = 0.45
 /** Ghost piece: a translucent outline at the hard-drop landing position. */
-const GHOST_ALPHA = 0.35
+const GHOST_ALPHA = 0.4
+/** Ghost fill on the additive glow layer — a whisper of the piece color. */
+const GHOST_GLOW_ALPHA = 0.1
+/**
+ * Cell bloom on the additive glowLayer (phase 7 CP4): a full-cell fill in the
+ * piece color under the crisp inset cell, so the seam glows and adjacent
+ * same-color cells brighten where their glows meet. Additive keeps it colored
+ * (0.55 + 0.55 of one hue never washes to white).
+ */
+const CELL_GLOW_ALPHA = 0.55
+/** Baked well-glow (blurred backdrop copy) — strength and copy alpha. */
+const WELL_GLOW_BLUR = 6
+const WELL_GLOW_ALPHA = 0.6
+/**
+ * Padding around the glow cache's bounds so the BlurFilter's OUTWARD halo is
+ * captured, not clipped: Pixi v8 sizes a cacheAsTexture to getLocalBounds,
+ * which ignores filter padding (BlurFilter padding ≈ strength×2). Margin over
+ * that keeps the soft bloom intact past the frame.
+ */
+const WELL_GLOW_PAD = 16
 
 /** Tick events that force the throttled stats channel to flush immediately. */
 const STATS_IMPACT_EVENTS: ReadonlySet<TickEvent['type']> = new Set([
@@ -111,9 +130,8 @@ export interface GameApp {
   destroy(): void
 }
 
-/** Well frame around the visible rows + grid, with a dimmed peek strip above. */
-function createWellBackdrop(): Graphics {
-  const g = new Graphics()
+/** Draws the frame + grid onto `g`; shared by the crisp copy and the glow copy. */
+function drawWellLines(g: Graphics, borderWidth: number, borderAlpha: number): void {
   for (let col = 1; col < BOARD_COLS; col++) {
     g.moveTo(col * CELL_SIZE, PEEK_HEIGHT).lineTo(col * CELL_SIZE, PEEK_HEIGHT + WELL_HEIGHT)
   }
@@ -121,41 +139,104 @@ function createWellBackdrop(): Graphics {
     g.moveTo(0, PEEK_HEIGHT + row * CELL_SIZE).lineTo(WELL_WIDTH, PEEK_HEIGHT + row * CELL_SIZE)
   }
   g.stroke({ width: 1, color: GRID_LINE, alpha: 0.6 })
-  g.rect(0, PEEK_HEIGHT, WELL_WIDTH, WELL_HEIGHT).stroke({ width: 2, color: WELL_BORDER, alpha: 0.9 })
-  return g
+  g.rect(0, PEEK_HEIGHT, WELL_WIDTH, WELL_HEIGHT).stroke({ width: borderWidth, color: WELL_BORDER, alpha: borderAlpha })
 }
 
-function drawCell(g: Graphics, col: number, row: number, pieceId: PieceId, yOffsetPx = 0): void {
+/**
+ * Static well: a BAKED neon glow under a CRISP frame + grid (phase 7 CP4).
+ *
+ * - The blurred glow copy is cached to a single texture (cacheAsTexture) so the
+ *   BlurFilter runs ONCE and never per frame. It lives in its OWN container
+ *   with an explicit padded `boundsArea` — Pixi v8 sizes the cache to
+ *   getLocalBounds, which ignores filter padding, so without the pad the
+ *   outward halo would be clipped flush at the texture edge (review finding).
+ * - The crisp frame + grid stays a LIVE vector Graphics, NOT cached: the
+ *   letterbox magnifies the scene (scale > 1 on desktop), and a fixed-
+ *   resolution baked texture would upscale-soften, whereas vectors re-rasterize
+ *   sharply at any scale (review finding).
+ */
+function createWellBackdrop(): Container {
+  const container = new Container()
+
+  const glowCache = new Container()
+  const glow = new Graphics()
+  drawWellLines(glow, 3, WELL_GLOW_ALPHA)
+  glow.filters = [new BlurFilter({ strength: WELL_GLOW_BLUR, quality: 3 })]
+  glowCache.addChild(glow)
+  glowCache.boundsArea = new Rectangle(
+    -WELL_GLOW_PAD,
+    PEEK_HEIGHT - WELL_GLOW_PAD,
+    WELL_WIDTH + WELL_GLOW_PAD * 2,
+    WELL_HEIGHT + WELL_GLOW_PAD * 2,
+  )
+  glowCache.cacheAsTexture(true) // bake the blur once; static forever after
+
+  const crisp = new Graphics()
+  drawWellLines(crisp, 2, 0.9)
+
+  container.addChild(glowCache, crisp)
+  return container
+}
+
+/**
+ * A single cell on BOTH layers: the crisp inset tile on `pieces` (normal
+ * blend) and a full-cell bloom on `glow` (additive). Two draw calls total for
+ * the whole board — the blend modes must not interleave inside one container
+ * or the batch breaks (reviewed plan).
+ */
+function drawCell(
+  pieces: Graphics,
+  glow: Graphics,
+  col: number,
+  row: number,
+  pieceId: PieceId,
+  yOffsetPx = 0,
+): void {
   if (row >= VISIBLE_ROWS + PEEK_ROWS) return
   const alpha = row >= VISIBLE_ROWS ? PEEK_ALPHA : 1
-  g.rect(col * CELL_SIZE + 1, boardRowToScreenY(row) + 1 + yOffsetPx, CELL_SIZE - 2, CELL_SIZE - 2)
-    .fill({ color: PIECE_COLORS[pieceId], alpha })
+  const x = col * CELL_SIZE
+  const y = boardRowToScreenY(row) + yOffsetPx
+  const color = PIECE_COLORS[pieceId]
+  glow.rect(x, y, CELL_SIZE, CELL_SIZE).fill({ color, alpha: CELL_GLOW_ALPHA * alpha })
+  pieces.rect(x + 1, y + 1, CELL_SIZE - 2, CELL_SIZE - 2).fill({ color, alpha })
 }
 
-function drawGhostCell(g: Graphics, col: number, row: number, pieceId: PieceId): void {
+function drawGhostCell(
+  pieces: Graphics,
+  glow: Graphics,
+  col: number,
+  row: number,
+  pieceId: PieceId,
+): void {
   if (row >= VISIBLE_ROWS + PEEK_ROWS) return
-  g.rect(col * CELL_SIZE + 2, boardRowToScreenY(row) + 2, CELL_SIZE - 4, CELL_SIZE - 4)
-    .stroke({ width: 1.5, color: PIECE_COLORS[pieceId], alpha: GHOST_ALPHA })
+  const x = col * CELL_SIZE
+  const y = boardRowToScreenY(row)
+  const color = PIECE_COLORS[pieceId]
+  glow.rect(x + 2, y + 2, CELL_SIZE - 4, CELL_SIZE - 4).fill({ color, alpha: GHOST_GLOW_ALPHA })
+  pieces.rect(x + 2, y + 2, CELL_SIZE - 4, CELL_SIZE - 4).stroke({ width: 1.5, color, alpha: GHOST_ALPHA })
 }
 
 /**
  * Redraws the locked stack, the ghost and the active piece from the core
- * state. `rowYOffsetPx` (phase 7 CP3) shifts STACK rows only — during the
- * collapse animation surviving rows slide down from their pre-clear
- * position; the active piece and ghost stay unshifted (deliberate,
+ * state onto the additive `glow` layer and the crisp `pieces` layer.
+ * `rowYOffsetPx` (phase 7 CP3) shifts STACK rows on BOTH layers together —
+ * during the collapse animation surviving rows slide down from their
+ * pre-clear position; the active piece and ghost stay unshifted (deliberate,
  * reviewed plan: they live in post-clear coordinates already).
  */
 function redrawPieces(
-  g: Graphics,
+  glow: Graphics,
+  pieces: Graphics,
   game: GameState,
   rowYOffsetPx?: (row: number) => number,
 ): void {
-  g.clear()
+  glow.clear()
+  pieces.clear()
   for (let row = 0; row < VISIBLE_ROWS + PEEK_ROWS; row++) {
     const yOffset = rowYOffsetPx === undefined ? 0 : rowYOffsetPx(row)
     for (let col = 0; col < BOARD_COLS; col++) {
       const id = getCell(game.board, col, row)
-      if (isPieceId(id)) drawCell(g, col, row, id, yOffset)
+      if (isPieceId(id)) drawCell(pieces, glow, col, row, id, yOffset)
     }
   }
   if (game.active) {
@@ -164,11 +245,11 @@ function redrawPieces(
     const ghostRow = dropRow(game)
     if (ghostRow !== row) {
       for (const [c, r] of pieceCells(pieceId, rotation, col, ghostRow)) {
-        drawGhostCell(g, c, r, pieceId)
+        drawGhostCell(pieces, glow, c, r, pieceId)
       }
     }
     for (const [c, r] of pieceCells(pieceId, rotation, col, row)) {
-      drawCell(g, c, r, pieceId)
+      drawCell(pieces, glow, c, r, pieceId)
     }
   }
 }
@@ -202,6 +283,13 @@ export async function createGameApp(
   const wellRoot = new Container()
   wellRoot.position.set(CONTENT_PAD, CONTENT_PAD)
   wellRoot.addChild(createWellBackdrop())
+  // Cell rendering is two batched layers (phase 7 CP4): an additive glowLayer
+  // UNDER a normal piecesLayer — two draw calls for the whole board. Blend
+  // modes must not interleave inside one container (breaks the batch); the
+  // collapse rowYOffset is applied to both together in redrawPieces.
+  const glowLayer = new Graphics()
+  glowLayer.blendMode = 'add'
+  wellRoot.addChild(glowLayer)
   const piecesLayer = new Graphics()
   wellRoot.addChild(piecesLayer)
   // Effects (phase 7 CP3): pooled shards + additive flashes above the
@@ -430,8 +518,12 @@ export async function createGameApp(
     // Every frame, not only ticking ones: debug.lockAndSpawn (dev) mutates
     // the session outside the tick path, and the diff is cheap.
     syncToReact({ forceStats: impact })
-    if (session !== null) redrawPieces(piecesLayer, session, effects.rowYOffsetPx)
-    else piecesLayer.clear() // the menu well is empty, not the last game's frame
+    if (session !== null) redrawPieces(glowLayer, piecesLayer, session, effects.rowYOffsetPx)
+    else {
+      // The menu well is empty, not the last game's frame.
+      glowLayer.clear()
+      piecesLayer.clear()
+    }
   }
   app.ticker.add(gameLoop)
 

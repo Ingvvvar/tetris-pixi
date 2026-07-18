@@ -32,7 +32,13 @@ export function PiecePreview({ pieceId }: { pieceId: PieceId }) {
       style={{ gridTemplateColumns: `repeat(${maxX - minX + 1}, 1fr)` }}
     >
       {grid.map((on, i) => (
-        <span key={i} className="preview-cell" style={on ? { background: color } : undefined} />
+        <span
+          key={i}
+          className="preview-cell"
+          // Neon glow in the piece's own color (phase 7 CP4), so HUD previews
+          // read as the same material as the glowing well.
+          style={on ? { background: color, boxShadow: `0 0 5px ${color}` } : undefined}
+        />
       ))}
     </span>
   )
