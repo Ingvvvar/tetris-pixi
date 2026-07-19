@@ -47,6 +47,19 @@ export const B2B_NUMERATOR = 3
 export const B2B_DENOMINATOR = 2
 /** Level rises by 1 every this many cleared lines (cumulative: 10, 20, 30…). */
 export const LINES_PER_LEVEL = 10
+
+// --- T-spin scoring (SPEC §12; × level) ---
+/** T-spin mini line-clear base by line count: index 1 = mini Single (200). */
+export const TSPIN_MINI_LINE_BASE: readonly number[] = [0, 200]
+/** Full T-spin line-clear base by line count: Single 800, Double 1200, Triple 1600. */
+export const TSPIN_FULL_LINE_BASE: readonly number[] = [0, 800, 1200, 1600]
+/** A T-spin that clears no lines (× level; never takes the B2B bonus). */
+export const TSPIN_MINI_POINTS = 100
+export const TSPIN_FULL_POINTS = 400
+
+// --- Combo (SPEC §7) ---
+/** Combo bonus per consecutive clear: this × combo × level (combo starts at 0). */
+export const COMBO_POINTS = 50
 /** Soft/hard drop points per row (SPEC §7; no × level). */
 export const SOFT_DROP_POINTS_PER_ROW = 1
 export const HARD_DROP_POINTS_PER_ROW = 2

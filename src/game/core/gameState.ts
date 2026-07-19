@@ -28,7 +28,13 @@ import {
   VISIBLE_ROWS,
 } from './constants'
 import { gravityUnitsPerTick } from './gravity'
-import { isDifficultClear, levelForLines, lineClearScore } from './scoring'
+import {
+  comboScore,
+  isDifficultClear,
+  levelForLines,
+  lineClearScore,
+  tSpinNoLineScore,
+} from './scoring'
 import { isPieceId, PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 import { tryRotate } from './srs'
@@ -83,6 +89,8 @@ export type TickEvent =
   | { type: 'levelChanged'; level: number }
   /** T-spin detected at lock (SPEC §12); `lines` is how many it cleared (0+). */
   | { type: 'tSpin'; variant: 'mini' | 'full'; lines: number }
+  /** Combo chain length (SPEC §7); emitted only for a real combo (count ≥ 1). */
+  | { type: 'combo'; count: number }
   | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' }
 
 export interface ActivePiece {
@@ -166,8 +174,14 @@ export interface GameState {
   lines: number
   /** Level: floor(lines/10)+1, unbounded; gravity clamps it at 20 (SPEC §4). */
   level: number
-  /** True once a difficult clear (Tetris) sets up a back-to-back chain (SPEC §7). */
+  /** True once a difficult clear (Tetris/T-spin) sets up a back-to-back chain (SPEC §7). */
   backToBack: boolean
+  /**
+   * Combo counter (SPEC §7): −1 outside a chain, incremented per consecutive
+   * line-clearing lock, reset to −1 by any lock that clears nothing. The bonus
+   * is 50 × combo × level, so the first clear (combo 0) scores no bonus.
+   */
+  combo: number
   /** Held soft-drop state (softDropOn/softDropOff commands); survives spawns. */
   softDropping: boolean
   /**
@@ -199,6 +213,7 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
     lines: 0,
     level: 1,
     backToBack: false,
+    combo: -1,
     softDropping: false,
     gravityAcc: 0,
   }
@@ -313,20 +328,32 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   // Clear full rows, score with the PRE-increment level, THEN advance the level.
   const cleared = clearFullLines(game.board)
   if (cleared.length > 0) {
-    const difficult = isDifficultClear(cleared.length)
+    // `tetris` is the geometric fact (4 lines) for the event; `difficult` is the
+    // B2B category (Tetris OR any T-spin line clear, SPEC §12) — kept separate
+    // so linesCleared.tetris stays "is it a Tetris", not "is it difficult".
+    const isTetris = cleared.length === 4
+    const difficult = isDifficultClear(cleared.length, spin)
     const b2bBonus = difficult && game.backToBack
-    game.score += lineClearScore(cleared.length, game.level, game.backToBack)
-    game.backToBack = difficult // Tetris arms B2B; a normal clear breaks it
+    game.score += lineClearScore(cleared.length, game.level, game.backToBack, spin)
+    game.combo++
+    game.score += comboScore(game.combo, game.level)
+    game.backToBack = difficult // a difficult clear arms B2B; a normal one breaks it
     game.lines += cleared.length
     const newLevel = levelForLines(game.lines)
     const leveledUp = newLevel !== game.level
     game.level = newLevel
-    events.push({ type: 'linesCleared', rows: cleared, tetris: difficult, b2bBonus, cellColors })
+    events.push({ type: 'linesCleared', rows: cleared, tetris: isTetris, b2bBonus, cellColors })
     if (leveledUp) events.push({ type: 'levelChanged', level: newLevel })
+    if (game.combo >= 1) events.push({ type: 'combo', count: game.combo })
+  } else {
+    // A lock that clears nothing breaks the combo (even a T-spin). A 0-line
+    // T-spin still scores its points and leaves the B2B chain untouched.
+    game.combo = -1
+    if (spin !== 'none') game.score += tSpinNoLineScore(spin, game.level)
   }
 
   // T-spin event (SPEC §12): emitted whenever a spin is detected, carrying the
-  // lines it cleared. CP1 only signals it; scoring/combo integration is CP2.
+  // lines it cleared, for the phase-7 audio/effects subscribers.
   if (spin !== 'none') {
     events.push({ type: 'tSpin', variant: spin, lines: cleared.length })
   }

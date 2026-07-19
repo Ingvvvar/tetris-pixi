@@ -1311,6 +1311,7 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
       'backToBack',
       'bag',
       'board',
+      'combo',
       'gravityAcc',
       'hold',
       'holdUsed',
@@ -1329,6 +1330,7 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
     expect(game.lines).toBe(0)
     expect(game.level).toBe(1)
     expect(game.backToBack).toBe(false)
+    expect(game.combo).toBe(-1)
     expect(game.softDropping).toBe(false)
     expect(game.gravityAcc).toBe(0)
     expect(game.hold).toBeNull()
@@ -1589,5 +1591,165 @@ describe('T-spin determinism (phase 7b CP1)', () => {
     // Anti-vacuity: the tSpin (full, 0 lines) actually fired in the journal.
     const spins = oneByOne.journal.flatMap((j) => j.events).filter((e) => e.type === 'tSpin')
     expect(spins).toEqual([{ type: 'tSpin', variant: 'full', lines: 0 }])
+  })
+})
+
+// --- T-spin scoring + combo integration (phase 7b CP2) --------------------
+describe('T-spin scoring & combo (phase 7b CP2)', () => {
+  const spinGame = (rot: RotationState, col: number, row: number): GameState => {
+    const game = createGame(DEFAULT_SEED)
+    game.active = makeActivePiece(3, rot, col, row)
+    const a = game.active
+    a.lastActionRotation = true
+    a.lastKickTest = 1
+    return game
+  }
+  const fillExcept = (game: GameState, row: number, except: number[]): void => {
+    for (let c = 0; c < 10; c++) if (!except.includes(c)) setCell(game.board, c, row, 7)
+  }
+  const findT = (events: TickEvent[]) => events.find((e) => e.type === 'tSpin')
+
+  it('T-spin Single (full) scores 800 and arms back-to-back', () => {
+    const game = spinGame(2, 0, 0) // rot2, point down
+    fillExcept(game, 0, [1]) // row 0 clears; BL(0,0)/BR(2,0) become the fronts
+    setCell(game.board, 0, 2, 7) // TL back corner
+    const before = game.score
+    const events = lockActivePiece(game)
+    expect(game.score - before).toBe(800)
+    expect(game.backToBack).toBe(true)
+    expect(findT(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 1 })
+  })
+
+  it('T-spin Double (full) scores 1200', () => {
+    const game = spinGame(2, 0, 0)
+    fillExcept(game, 0, [1])
+    fillExcept(game, 1, [0, 1, 2])
+    setCell(game.board, 0, 2, 7)
+    const before = game.score
+    const events = lockActivePiece(game)
+    expect(game.score - before).toBe(1200)
+    expect(findT(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 2 })
+  })
+
+  it('T-spin Triple (full, vertical T) scores 1600', () => {
+    const game = spinGame(1, 0, 0) // rot1, point right, spans 3 rows
+    fillExcept(game, 0, [1])
+    fillExcept(game, 1, [1, 2])
+    fillExcept(game, 2, [1])
+    const before = game.score
+    const events = lockActivePiece(game)
+    expect(game.score - before).toBe(1600)
+    expect(findT(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 3 })
+  })
+
+  it('a 0-line full T-spin scores 400, emits no linesCleared, leaves B2B, breaks combo', () => {
+    const game = spinGame(2, 3, 5)
+    game.backToBack = true
+    game.combo = 4
+    for (const [c, r] of [[3, 5], [5, 5], [3, 7]] as Array<[number, number]>) setCell(game.board, c, r, 7)
+    const before = game.score
+    const events = lockActivePiece(game)
+    expect(game.score - before).toBe(400)
+    expect(events.some((e) => e.type === 'linesCleared')).toBe(false)
+    expect(game.backToBack).toBe(true) // a 0-line spin never touches B2B
+    expect(game.combo).toBe(-1) // …but 0 lines breaks the combo
+    expect(findT(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
+  })
+
+  it('a 0-line mini T-spin scores 100', () => {
+    const game = spinGame(2, 3, 5)
+    for (const [c, r] of [[3, 5], [3, 7], [5, 7]] as Array<[number, number]>) setCell(game.board, c, r, 7)
+    const before = game.score
+    const events = lockActivePiece(game)
+    expect(game.score - before).toBe(100)
+    expect(findT(events)).toEqual({ type: 'tSpin', variant: 'mini', lines: 0 })
+  })
+
+  it('combo starts at -1 and rises with each consecutive clear', () => {
+    const game = createGame(DEFAULT_SEED)
+    expect(game.combo).toBe(-1)
+    const e1 = clearRig(game, 1)
+    expect(game.combo).toBe(0)
+    expect(game.score).toBe(100)
+    expect(e1.some((e) => e.type === 'combo')).toBe(false) // combo 0 → no event
+    game.board.fill(0)
+    const e2 = clearRig(game, 1)
+    expect(game.combo).toBe(1)
+    expect(game.score).toBe(250) // +100 +50 combo
+    expect(e2).toContainEqual({ type: 'combo', count: 1 })
+    game.board.fill(0)
+    const e3 = clearRig(game, 1)
+    expect(game.combo).toBe(2)
+    expect(game.score).toBe(450) // +100 +100 combo
+    expect(e3).toContainEqual({ type: 'combo', count: 2 })
+  })
+
+  it('a lock without a clear breaks the combo', () => {
+    const game = createGame(DEFAULT_SEED)
+    clearRig(game, 1)
+    game.board.fill(0)
+    clearRig(game, 1)
+    expect(game.combo).toBe(1)
+    game.board.fill(0)
+    game.active = makeActivePiece(3, 0, 3, 5) // T high, clears nothing, not a spin
+    lockActivePiece(game)
+    expect(game.combo).toBe(-1)
+  })
+
+  it('B2B survives Tetris → TSD → Tetris, and the TSD takes the ×1.5 bonus', () => {
+    const game = createGame(DEFAULT_SEED)
+    clearRig(game, 4) // Tetris: B2B armed, combo 0
+    expect(game.backToBack).toBe(true)
+    game.board.fill(0)
+    // TSD after a Tetris → difficult chain continues, b2b bonus applies.
+    const tsdBefore = game.score
+    game.active = makeActivePiece(3, 2, 0, 0)
+    game.active.lastActionRotation = true
+    game.active.lastKickTest = 1
+    fillExcept(game, 0, [1])
+    fillExcept(game, 1, [0, 1, 2])
+    setCell(game.board, 0, 2, 7)
+    const tsdEvents = lockActivePiece(game)
+    expect(game.backToBack).toBe(true) // TSD is difficult → chain lives
+    expect(tsdEvents).toContainEqual(
+      expect.objectContaining({ type: 'linesCleared', tetris: false, b2bBonus: true }),
+    )
+    expect(findT(tsdEvents)).toEqual({ type: 'tSpin', variant: 'full', lines: 2 })
+    expect(game.score - tsdBefore).toBe(1850) // 1200 ×1.5 = 1800 + combo(1)=50
+    game.board.fill(0)
+    clearRig(game, 4) // third difficult clear: B2B still alive
+    expect(game.backToBack).toBe(true)
+  })
+})
+
+describe('T-spin + combo determinism (phase 7b CP2)', () => {
+  it('a scripted T-spin Single that scores a combo is slice-invariant (state AND journal)', () => {
+    // Row 0 filled except col 4 (the T's landing cell); a rotateCW twists the
+    // T in place into the 3-corner slot and the hard drop clears row 0 → a full
+    // T-spin Single. combo preset to 0 → this clear becomes combo 1, so BOTH a
+    // tSpin and a combo event must appear, identically under any frame slicing.
+    const seedTSpinCombo = (game: GameState): void => {
+      for (let c = 0; c < 10; c++) if (c !== 4) setCell(game.board, c, 0, 7)
+      setCell(game.board, 3, 2, 7) // TL back corner
+      game.active = makeActivePiece(3, 1, 3, 0)
+      game.combo = 0
+    }
+    const script: ScriptEntry[] = [
+      { tick: 1, commands: ['rotateCW'] },
+      { tick: 2, commands: ['hardDrop'] },
+    ]
+    const oneByOne = runScripted(DEFAULT_SEED, script, 2, [1], seedTSpinCombo)
+    const bigFrame = runScripted(DEFAULT_SEED, script, 2, [60], seedTSpinCombo)
+    const ragged = runScripted(DEFAULT_SEED, script, 2, [1, 3, 7, 2], seedTSpinCombo)
+
+    expect(bigFrame.state).toEqual(oneByOne.state)
+    expect(ragged.state).toEqual(oneByOne.state)
+    expect(bigFrame.journal).toEqual(oneByOne.journal)
+    expect(ragged.journal).toEqual(oneByOne.journal)
+
+    // Anti-vacuity: the journal must carry BOTH new events.
+    const events = oneByOne.journal.flatMap((j) => j.events)
+    expect(events).toContainEqual({ type: 'tSpin', variant: 'full', lines: 1 })
+    expect(events).toContainEqual({ type: 'combo', count: 1 })
   })
 })
