@@ -1461,3 +1461,133 @@ describe('pieceLocked.cells & linesCleared.cellColors (phase 7 CP1)', () => {
     expect(getCell(game.board, 0, 0)).not.toBe(p0[0])
   })
 })
+
+// --- T-spin detection wiring (phase 7b CP1) -------------------------------
+// Scoring is unchanged this checkpoint; CP1 only tracks the rotation flag and
+// emits the tSpin event. Golden corner→variant boards live in tspin.test.ts.
+import type { RotationState } from './pieces'
+
+describe('T-spin detection wiring (phase 7b CP1)', () => {
+  const openT = (rot: RotationState = 0): GameState => {
+    const game = createGame(SEED)
+    game.active = makeActivePiece(3, rot, 3, 10)
+    game.gravityAcc = 0
+    return game
+  }
+  const activeOf = (g: GameState) => {
+    if (!g.active) throw new Error('no active piece')
+    return g.active
+  }
+
+  it('a fresh piece tracks no rotation (flag false, kick null)', () => {
+    const a = activeOf(openT())
+    expect(a.lastActionRotation).toBe(false)
+    expect(a.lastKickTest).toBe(null)
+  })
+
+  it('a successful rotation sets the flag and records the kick test', () => {
+    const game = openT(0)
+    tickGame(game, ['rotateCW'])
+    const a = activeOf(game)
+    expect(a.lastActionRotation).toBe(true)
+    expect(a.lastKickTest).toBe(1) // open space → kick test 1 (no shift)
+  })
+
+  it('a successful move clears the rotation flag', () => {
+    const game = openT(0)
+    tickGame(game, ['rotateCW'])
+    tickGame(game, ['moveLeft'])
+    const a = activeOf(game)
+    expect(a.lastActionRotation).toBe(false)
+    expect(a.lastKickTest).toBe(null)
+  })
+
+  it('a gravity descent clears the rotation flag', () => {
+    const game = openT(0)
+    tickGame(game, ['rotateCW'])
+    game.gravityAcc = GRAVITY_UNITS_PER_ROW - gravityUnitsPerTick(game.level)
+    tickGame(game, []) // this tick descends one row
+    const a = activeOf(game)
+    expect(a.lastActionRotation).toBe(false)
+    expect(a.lastKickTest).toBe(null)
+  })
+
+  // Lock integration: a T seated at a 3-corner pose emits tSpin.
+  const seatT = (rot: RotationState, col: number, row: number, cells: Array<[number, number]>): GameState => {
+    const game = createGame(SEED)
+    game.active = makeActivePiece(3, rot, col, row)
+    game.active.lastActionRotation = true
+    game.active.lastKickTest = 1
+    for (const [c, r] of cells) setCell(game.board, c, r, 7)
+    return game
+  }
+  const tSpinOf = (events: TickEvent[]): TickEvent | undefined =>
+    events.find((e) => e.type === 'tSpin')
+
+  it('lock emits tSpin{full,0} for a rotated T with both fronts + a back', () => {
+    const game = seatT(2, 3, 5, [[3, 5], [5, 5], [3, 7]])
+    expect(tSpinOf(lockActivePiece(game))).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
+  })
+
+  it('lock emits tSpin{mini,0} for one front + two backs', () => {
+    const game = seatT(2, 3, 5, [[3, 5], [3, 7], [5, 7]])
+    expect(tSpinOf(lockActivePiece(game))).toEqual({ type: 'tSpin', variant: 'mini', lines: 0 })
+  })
+
+  it('no tSpin when the last action was not a rotation', () => {
+    const game = seatT(2, 3, 5, [[3, 5], [5, 5], [3, 7]])
+    activeOf(game).lastActionRotation = false
+    expect(tSpinOf(lockActivePiece(game))).toBeUndefined()
+  })
+
+  it('tSpin carries the cleared-line count (T-spin single)', () => {
+    // rot 2 at (0,0): T fills (1,0) in row 0. Row 0 filled elsewhere → clears 1.
+    // Fronts BL(0,0)/BR(2,0) come from the row-0 fill; back TL(0,2) seeded.
+    const rowFill: Array<[number, number]> = [0, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => [c, 0])
+    const game = seatT(2, 0, 0, [...rowFill, [0, 2]])
+    const events = lockActivePiece(game)
+    expect(tSpinOf(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 1 })
+    expect(events.some((e) => e.type === 'linesCleared')).toBe(true)
+  })
+
+  it('hard drop preserves the rotation flag through to the lock', () => {
+    // A grounded T (support under its bottom cell) hard-dropped 0 rows must
+    // still detect. Only (4,0) is filled — no full row, so 0 lines clear.
+    const game = createGame(SEED)
+    setCell(game.board, 4, 0, 7) // support directly under the T's bottom cell
+    game.active = makeActivePiece(3, 2, 3, 1)
+    activeOf(game).lastActionRotation = true
+    activeOf(game).lastKickTest = 1
+    for (const [c, r] of [[3, 1], [5, 1], [3, 3]] as Array<[number, number]>) setCell(game.board, c, r, 7)
+    expect(tSpinOf(tickGame(game, ['hardDrop']))).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
+  })
+})
+
+describe('T-spin determinism (phase 7b CP1)', () => {
+  it('a scripted T-spin is slice-invariant in both state and journal', () => {
+    // 3 corners of a T at rot2/(3,0); the T starts at rot1/(3,0) so a single
+    // rotateCW twists it in place (kick test 1) into the slot → full T-spin.
+    const seedTSpin = (game: GameState): void => {
+      setCell(game.board, 3, 0, 7) // BL front
+      setCell(game.board, 5, 0, 7) // BR front
+      setCell(game.board, 3, 2, 7) // TL back
+      game.active = makeActivePiece(3, 1, 3, 0)
+    }
+    const script: ScriptEntry[] = [
+      { tick: 1, commands: ['rotateCW'] },
+      { tick: 2, commands: ['hardDrop'] },
+    ]
+    const oneByOne = runScripted(DEFAULT_SEED, script, 2, [1], seedTSpin)
+    const bigFrame = runScripted(DEFAULT_SEED, script, 2, [60], seedTSpin)
+    const ragged = runScripted(DEFAULT_SEED, script, 2, [1, 3, 7, 2], seedTSpin)
+
+    expect(bigFrame.state).toEqual(oneByOne.state)
+    expect(ragged.state).toEqual(oneByOne.state)
+    expect(bigFrame.journal).toEqual(oneByOne.journal)
+    expect(ragged.journal).toEqual(oneByOne.journal)
+
+    // Anti-vacuity: the tSpin (full, 0 lines) actually fired in the journal.
+    const spins = oneByOne.journal.flatMap((j) => j.events).filter((e) => e.type === 'tSpin')
+    expect(spins).toEqual([{ type: 'tSpin', variant: 'full', lines: 0 }])
+  })
+})

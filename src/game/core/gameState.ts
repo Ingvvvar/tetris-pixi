@@ -32,6 +32,7 @@ import { isDifficultClear, levelForLines, lineClearScore } from './scoring'
 import { isPieceId, PIECES } from './pieces'
 import type { PieceId, RotationState } from './pieces'
 import { tryRotate } from './srs'
+import { detectSpin } from './tspin'
 
 /**
  * Session statuses. Deliberately WITHOUT 'menu': in the menu no session
@@ -80,6 +81,8 @@ export type TickEvent =
       cellColors: PieceId[][]
     }
   | { type: 'levelChanged'; level: number }
+  /** T-spin detected at lock (SPEC §12); `lines` is how many it cleared (0+). */
+  | { type: 'tSpin'; variant: 'mini' | 'full'; lines: number }
   | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' }
 
 export interface ActivePiece {
@@ -103,6 +106,14 @@ export interface ActivePiece {
   lowestRow: number
   /** Grounded as of the last lock step — detects airborne→grounded arming. */
   grounded: boolean
+  /**
+   * T-spin tracking (SPEC §12): whether the last successful action was a
+   * rotation (set by rotate, cleared by a move or a gravity/soft-drop descent;
+   * a hard drop preserves it — it is the lock action, not a movement).
+   */
+  lastActionRotation: boolean
+  /** 1-based kick index of that rotation (srs.ts); test 5 promotes mini→full. */
+  lastKickTest: number | null
 }
 
 function minCellY(pieceId: PieceId, rotation: RotationState): number {
@@ -129,6 +140,8 @@ export function makeActivePiece(
     lockResets: 0,
     lowestRow: row + minCellY(pieceId, rotation),
     grounded: false,
+    lastActionRotation: false,
+    lastKickTest: null,
   }
 }
 
@@ -261,7 +274,11 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   if (!game.active) {
     throw new Error('lockActivePiece: no active piece')
   }
-  const { pieceId, rotation, col, row } = game.active
+  const { pieceId, rotation, col, row, lastActionRotation, lastKickTest } = game.active
+  // T-spin (SPEC §12): classified on the pre-lock board (the corners are the
+  // T's empty diagonals, so locking the piece would not change the count, but
+  // reading before lockPiece keeps the detection independent of the write).
+  const spin = detectSpin(game.board, pieceId, rotation, col, row, lastActionRotation, lastKickTest)
   // Fresh plain arrays for the event payload (phase 7 effects need the
   // locked cells; pieceCells maps a new array per call — no aliasing).
   const cells = pieceCells(pieceId, rotation, col, row).map(
@@ -306,6 +323,12 @@ export function lockActivePiece(game: GameState): TickEvent[] {
     game.level = newLevel
     events.push({ type: 'linesCleared', rows: cleared, tetris: difficult, b2bBonus, cellColors })
     if (leveledUp) events.push({ type: 'levelChanged', level: newLevel })
+  }
+
+  // T-spin event (SPEC §12): emitted whenever a spin is detected, carrying the
+  // lines it cleared. CP1 only signals it; scoring/combo integration is CP2.
+  if (spin !== 'none') {
+    events.push({ type: 'tSpin', variant: spin, lines: cleared.length })
   }
 
   if (lockedOut) {
@@ -383,10 +406,15 @@ function applyCommand(
   switch (command) {
     case 'moveLeft':
     case 'moveRight': {
+      const active = game.active
+      if (!active) return 'continue'
       const groundedBefore = isGroundedNow(game)
       const dir = command === 'moveLeft' ? -1 : 1
       if (tryMove(game, dir)) {
         noteMoveReset(game, groundedBefore, ctx)
+        // A translation is not a spin: it clears the T-spin rotation flag.
+        active.lastActionRotation = false
+        active.lastKickTest = null
         events.push({ type: 'pieceMoved', dir })
       }
       return 'continue'
@@ -427,6 +455,10 @@ function applyCommand(
         active.col = result.col
         active.row = result.row
         noteMoveReset(game, groundedBefore, ctx)
+        // The last action is now a rotation (T-spin tracking, SPEC §12); the
+        // kick index decides mini→full promotion.
+        active.lastActionRotation = true
+        active.lastKickTest = result.kickTest
         // A kick shift is part of the rotation — never a pieceMoved.
         events.push({ type: 'pieceRotated', rotation: result.rotation })
       }
@@ -470,6 +502,9 @@ function applyGravity(game: GameState, events: TickEvent[]): void {
     active.row--
     descended++
     game.gravityAcc -= GRAVITY_UNITS_PER_ROW
+    // A descent (gravity or soft drop) is not a spin: clear the rotation flag.
+    active.lastActionRotation = false
+    active.lastKickTest = null
     if (game.softDropping) game.score += SOFT_DROP_POINTS_PER_ROW // +1/row (SPEC §7)
     // Refill check (SPEC §6): only an honest DESCENT below the recorded
     // minimum restores the reset budget; rotations/kicks never reach here.
