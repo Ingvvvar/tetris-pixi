@@ -75,6 +75,7 @@ export type UiAction =
   | 'quitToMenu'
   | 'hold'
   | 'toggleMute'
+  | 'toggleCrt'
 
 export interface UiCommands extends Record<string, unknown> {
   uiAction: UiAction

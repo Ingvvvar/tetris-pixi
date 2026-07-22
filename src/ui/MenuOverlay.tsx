@@ -1,5 +1,9 @@
+import { CrtToggle } from './CrtToggle'
+
 interface MenuOverlayProps {
   onPlay: () => void
+  crtEnabled: boolean
+  onToggleCrt: () => void
 }
 
 /**
@@ -8,7 +12,7 @@ interface MenuOverlayProps {
  * No autoFocus on the button: Enter/Space activation would double up with
  * the window-level key handlers (Enter already starts via the keymap).
  */
-export function MenuOverlay({ onPlay }: MenuOverlayProps) {
+export function MenuOverlay({ onPlay, crtEnabled, onToggleCrt }: MenuOverlayProps) {
   return (
     <div className="overlay menu-overlay" data-testid="menu-overlay">
       <h1 className="game-title">TETRIS</h1>
@@ -22,6 +26,7 @@ export function MenuOverlay({ onPlay }: MenuOverlayProps) {
           touch: drag to move · tap to rotate · flick down to drop · swipe up to hold
         </p>
       </div>
+      <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
     </div>
   )
 }

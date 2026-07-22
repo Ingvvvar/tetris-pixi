@@ -224,6 +224,98 @@ body {
   background: transparent;
 }
 
+/* Settings toggle (phase 8): CRT on/off in the menu & pause overlays. */
+.settings-toggle {
+  margin-top: 6px;
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  padding: 7px 16px;
+  border-radius: 999px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  color: #9fb4e8;
+  cursor: pointer;
+}
+
+.settings-toggle:hover {
+  border-color: var(--neon);
+  color: var(--neon);
+}
+
+/* --- CRT effect (phase 8 CP1): a full-screen overlay UNDER the HUD/overlays.
+   pointer-events:none so it never affects touch hit-testing; the HUD panels and
+   React overlays sit above it (z-index) so their text stays crisp. --- */
+.crt {
+  position: absolute;
+  inset: 0;
+  z-index: 6;
+  pointer-events: none;
+}
+
+.crt--scanlines::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: repeating-linear-gradient(
+    0deg,
+    rgba(0, 0, 0, 0.24) 0,
+    rgba(0, 0, 0, 0.24) 1px,
+    transparent 1px,
+    transparent 3px
+  );
+  mix-blend-mode: multiply;
+}
+
+.crt--vignette::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(125% 125% at 50% 48%, transparent 52%, rgba(0, 0, 0, 0.55) 100%);
+  box-shadow: inset 0 0 120px 24px rgba(0, 0, 0, 0.45);
+}
+
+/* Subtle brightness/position jitter — the tube's unsteady beam. */
+.crt--flicker {
+  animation: crt-flicker 5s steps(48) infinite;
+}
+
+@keyframes crt-flicker {
+  0%, 42%, 46%, 100% { opacity: 1; }
+  44% { opacity: 0.94; }
+  70% { opacity: 0.98; }
+}
+
+.crt-noise {
+  position: absolute;
+  inset: 0;
+  opacity: 0.05;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='120' height='120'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.85' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E");
+  animation: crt-noise 0.6s steps(3) infinite;
+}
+
+@keyframes crt-noise {
+  0% { transform: translate(0, 0); }
+  33% { transform: translate(-2%, 1%); }
+  66% { transform: translate(1%, -2%); }
+  100% { transform: translate(0, 0); }
+}
+
+/* HUD panels sit ABOVE the CRT overlay so their text is never scan-lined. */
+.hud-left,
+.hud-right {
+  z-index: 7;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .crt--flicker {
+    animation: none;
+  }
+  .crt-noise {
+    animation: none;
+  }
+}
+
 /* --- Overlays --- */
 
 .overlay {

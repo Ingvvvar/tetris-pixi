@@ -1,7 +1,15 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { commandBridge, gameBridge, type UiAction } from './game/bridge'
 import type { GamePhase } from './game/core/machine'
 import type { PieceId } from './game/core/pieces'
+import {
+  isMobileDevice,
+  loadCrtEnabled,
+  prefersReducedMotion,
+  resolveCrt,
+  saveCrtEnabled,
+} from './game/settings'
+import { CrtOverlay } from './ui/CrtOverlay'
 import { GameCanvas } from './ui/GameCanvas'
 import { GameOverOverlay } from './ui/GameOverOverlay'
 import { Hud, type HudHold, type HudStats, type TSpinBanner } from './ui/Hud'
@@ -22,6 +30,13 @@ export default function App() {
   const [hold, setHold] = useState<HudHold>({ pieceId: null, holdUsed: false })
   const [muted, setMuted] = useState(false)
   const [tSpin, setTSpin] = useState<TSpinBanner | null>(null)
+  const [crtEnabled, setCrtEnabled] = useState(loadCrtEnabled)
+  // Device class and motion preference are read once (they don't change mid-play);
+  // the config re-resolves only when the user toggles CRT.
+  const crtConfig = useMemo(
+    () => resolveCrt({ enabled: crtEnabled, mobile: isMobileDevice(), reducedMotion: prefersReducedMotion() }),
+    [crtEnabled],
+  )
 
   useEffect(() => {
     const offs = [
@@ -56,11 +71,22 @@ export default function App() {
     commandBridge.emit('uiAction', action)
   }
 
+  const toggleCrt = (): void => {
+    setCrtEnabled((prev) => {
+      const next = !prev
+      // Persist BEFORE telling the Pixi side, which re-reads the stored value.
+      saveCrtEnabled(next)
+      commandBridge.emit('uiAction', 'toggleCrt')
+      return next
+    })
+  }
+
   const inSession = phase === 'playing' || phase === 'paused' || phase === 'gameover'
 
   return (
     <div className="app">
       <GameCanvas />
+      <CrtOverlay config={crtConfig} />
       {inSession && (
         <Hud
           stats={stats}
@@ -73,9 +99,16 @@ export default function App() {
           onToggleMute={() => send('toggleMute')}
         />
       )}
-      {phase === 'menu' && <MenuOverlay onPlay={() => send('start')} />}
+      {phase === 'menu' && (
+        <MenuOverlay onPlay={() => send('start')} crtEnabled={crtEnabled} onToggleCrt={toggleCrt} />
+      )}
       {phase === 'paused' && (
-        <PauseOverlay onResume={() => send('resume')} onQuit={() => send('quitToMenu')} />
+        <PauseOverlay
+          onResume={() => send('resume')}
+          onQuit={() => send('quitToMenu')}
+          crtEnabled={crtEnabled}
+          onToggleCrt={toggleCrt}
+        />
       )}
       {phase === 'gameover' && (
         <GameOverOverlay stats={stats} onRestart={() => send('restart')} onMenu={() => send('quitToMenu')} />

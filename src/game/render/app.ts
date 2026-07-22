@@ -17,6 +17,8 @@ import {
 } from '../core/constants'
 import { boardRowToScreenY, PEEK_HEIGHT, WELL_HEIGHT, WELL_WIDTH } from './geometry'
 import { createEffects } from './effects'
+import { createCrtFilter } from './crt'
+import { isMobileDevice, loadCrtEnabled, prefersReducedMotion, resolveCrt } from '../settings'
 import {
   createGame,
   dropRow,
@@ -299,6 +301,21 @@ export async function createGameApp(
   scene.addChild(wellRoot)
   app.stage.addChild(scene)
 
+  // CRT post-process (phase 8 CP1): the aberration/bloom shader on the whole
+  // stage (canvas only — the HUD is DOM). Applied per the resolved config; the
+  // DOM scanlines/vignette live in React. Re-applied on the toggleCrt action.
+  const crt = createCrtFilter()
+  const applyCrt = (): void => {
+    const cfg = resolveCrt({
+      enabled: loadCrtEnabled(),
+      mobile: isMobileDevice(),
+      reducedMotion: prefersReducedMotion(),
+    })
+    app.stage.filters = cfg.chromatic ? [crt.filter] : []
+    crt.setBloom(cfg.bloom)
+  }
+  applyCrt()
+
   // --- Letterbox (CP4): renderer fills the container, the SCENE scales. ---
   let scale = 0 // getCellPx() = CELL_SIZE * scale; 0 until the first layout
   let appliedW = 0
@@ -472,6 +489,7 @@ export async function createGameApp(
     audio.unlock() // every uiAction originates from a user gesture (click/tap)
     if (action === 'hold') push('hold')
     else if (action === 'toggleMute') toggleMute()
+    else if (action === 'toggleCrt') applyCrt() // React persisted it; re-read + re-apply
     else dispatch(action)
   })
 
@@ -545,6 +563,8 @@ export async function createGameApp(
       document.removeEventListener('visibilitychange', onVisibilityChange)
       input.destroy()
       audio.destroy() // closes the AudioContext (if unlock ever created one)
+      app.stage.filters = [] // drop the CRT filter before destroying it
+      crt.destroy()
       effects.destroy() // detaches its containers and frees the shard texture
       app.destroy(true, { children: true })
     },
