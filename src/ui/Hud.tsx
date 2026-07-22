@@ -5,6 +5,8 @@ export interface HudStats {
   score: number
   lines: number
   level: number
+  /** Combo counter (SPEC §7): −1 outside a chain; shown when ≥ 1. */
+  combo: number
 }
 
 export interface HudHold {
@@ -12,14 +14,30 @@ export interface HudHold {
   holdUsed: boolean
 }
 
+/** Transient T-spin banner (phase 7b): shown briefly on a T-spin lock. */
+export interface TSpinBanner {
+  variant: 'mini' | 'full'
+  lines: number
+}
+
 interface HudProps {
   stats: HudStats
   queue: readonly PieceId[]
   hold: HudHold
   muted: boolean
+  tSpin: TSpinBanner | null
   onHold: () => void
   onPause: () => void
   onToggleMute: () => void
+}
+
+const LINE_NAMES = ['', 'Single', 'Double', 'Triple']
+
+/** "T-Spin Double", "T-Spin Mini", … from the banner payload. */
+function tSpinLabel({ variant, lines }: TSpinBanner): string {
+  const kind = variant === 'mini' ? 'T-Spin Mini' : 'T-Spin'
+  const suffix = LINE_NAMES[lines] ?? ''
+  return suffix ? `${kind} ${suffix}` : kind
 }
 
 /**
@@ -28,9 +46,14 @@ interface HudProps {
  * canvas by CSS `order`. Data arrives only via bridge events (rare/throttled);
  * nothing here polls the game.
  */
-export function Hud({ stats, queue, hold, muted, onHold, onPause, onToggleMute }: HudProps) {
+export function Hud({ stats, queue, hold, muted, tSpin, onHold, onPause, onToggleMute }: HudProps) {
   return (
     <>
+      {tSpin !== null && (
+        <div className="tspin-banner" data-testid="tspin-banner" role="status">
+          {tSpinLabel(tSpin)}
+        </div>
+      )}
       <aside className="hud hud-left">
         <button
           type="button"
@@ -54,6 +77,14 @@ export function Hud({ stats, queue, hold, muted, onHold, onPause, onToggleMute }
           <dd data-testid="hud-level">{stats.level}</dd>
           <dt>Lines</dt>
           <dd data-testid="hud-lines">{stats.lines}</dd>
+          {stats.combo >= 1 && (
+            <>
+              <dt className="hud-combo-label">Combo</dt>
+              <dd className="hud-combo" data-testid="hud-combo">
+                ×{stats.combo}
+              </dd>
+            </>
+          )}
         </dl>
       </aside>
       <aside className="hud hud-right">

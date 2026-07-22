@@ -26,6 +26,8 @@ export type EffectDirective =
   | { kind: 'collapse'; rows: number[] }
   | { kind: 'shake' }
   | { kind: 'framePulse' }
+  /** A bright full-well flash for a T-spin (SPEC §12); brighter for a full spin. */
+  | { kind: 'tSpinFlash'; variant: 'mini' | 'full' }
 
 export function effectsForTickEvents(events: readonly TickEvent[]): EffectDirective[] {
   const out: EffectDirective[] = []
@@ -79,12 +81,16 @@ export function effectsForTickEvents(events: readonly TickEvent[]): EffectDirect
       case 'levelChanged':
         out.push({ kind: 'framePulse' })
         break
+      case 'tSpin':
+        out.push({ kind: 'tSpinFlash', variant: event.variant })
+        break
       case 'pieceSpawned':
       case 'pieceMoved':
       case 'pieceRotated':
       case 'softDropped':
       case 'hardDropped': // handled alongside pieceLocked above
       case 'pieceHeld':
+      case 'combo': // combo is HUD-only, no visual effect
       case 'statusChanged':
       case 'gameOver':
         break

@@ -216,3 +216,32 @@ describe('effectsForTickEvents (phase 7 CP3)', () => {
     expect(flash.cells).toEqual(locked.cells) // …but structurally identical
   })
 })
+
+// --- T-spin flash (phase 7b CP3) ------------------------------------------
+describe('effectsForTickEvents — T-spin flash (phase 7b CP3)', () => {
+  it('maps a T-spin to a tSpinFlash directive carrying the variant', () => {
+    expect(effectsForTickEvents([{ type: 'tSpin', variant: 'full', lines: 0 }])).toEqual([
+      { kind: 'tSpinFlash', variant: 'full' },
+    ])
+    expect(effectsForTickEvents([{ type: 'tSpin', variant: 'mini', lines: 0 }])).toEqual([
+      { kind: 'tSpinFlash', variant: 'mini' },
+    ])
+  })
+
+  it('adds the flash alongside the clear directives of a T-spin double', () => {
+    const directives = effectsForTickEvents([
+      locked,
+      { type: 'linesCleared', rows: [0, 1], tetris: false, b2bBonus: false, cellColors: [[3,3,3,3,3,3,3,3,3,3],[3,3,3,3,3,3,3,3,3,3]] },
+      { type: 'tSpin', variant: 'full', lines: 2 },
+    ])
+    expect(directives.map((d) => d.kind)).toEqual(['lockFlash', 'rowFlash', 'shards', 'collapse', 'tSpinFlash'])
+  })
+
+  it('no tSpinFlash without a T-spin in the batch', () => {
+    expect(effectsForTickEvents([singleClear]).some((d) => d.kind === 'tSpinFlash')).toBe(false)
+  })
+
+  it('combo events produce no visual directive (HUD-only)', () => {
+    expect(effectsForTickEvents([{ type: 'combo', count: 3 }])).toEqual([])
+  })
+})

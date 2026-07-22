@@ -504,6 +504,11 @@ export async function createGameApp(
         effects.onTickEvents(events) // phase 7 CP3: so are the effects
         for (const event of events) {
           if (STATS_IMPACT_EVENTS.has(event.type)) impact = true
+          // Phase 7b: the transient T-spin banner rides its own bridge event
+          // (combo rides the throttled stats channel, force-flushed on lock).
+          if (event.type === 'tSpin') {
+            gameBridge.emit('tSpin', { variant: event.variant, lines: event.lines })
+          }
         }
       }
     }

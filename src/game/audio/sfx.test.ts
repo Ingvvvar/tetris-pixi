@@ -65,3 +65,125 @@ describe('sfxForTickEvents (phase 7 CP2 policy)', () => {
     }
   })
 })
+
+// --- T-spin + combo mapping (phase 7b CP3) --------------------------------
+const tSpin = (variant: 'mini' | 'full', lines: number): TickEvent => ({ type: 'tSpin', variant, lines })
+const combo = (count: number): TickEvent => ({ type: 'combo', count })
+
+describe('sfxForTickEvents — T-spin & combo (phase 7b CP3)', () => {
+  it('a T-spin plays its own jingle and SUPPRESSES the normal clear melody', () => {
+    // T-spin with a natural lock (no hard drop): lock click + tspin, no clearN.
+    expect(sfxForTickEvents([locked(), cleared(2), tSpin('full', 2)])).toEqual(['lock', 'tspin'])
+    // T-spin via hard drop: hardDrop percussion + tspin, no lock, no clearN.
+    expect(
+      sfxForTickEvents([{ type: 'hardDropped', rows: 3 }, locked(), cleared(2), tSpin('full', 2)]),
+    ).toEqual(['hardDrop', 'tspin'])
+  })
+
+  it('a 0-line T-spin still plays the tspin jingle', () => {
+    expect(sfxForTickEvents([locked(), tSpin('mini', 0)])).toEqual(['lock', 'tspin'])
+  })
+
+  it('a plain clear is unaffected (no T-spin in the batch)', () => {
+    expect(sfxForTickEvents([locked(), cleared(2)])).toEqual(['lock', 'clear2'])
+    expect(sfxForTickEvents([locked(), cleared(4, true)])).toEqual(['lock', 'tetris'])
+  })
+
+  it('a combo event maps to the combo voice', () => {
+    expect(sfxForTickEvents([combo(2)])).toContain('combo')
+  })
+
+  it('tspin and combo are jingle-class (reward voices bypass the fx limiter)', () => {
+    expect(SFX.tspin.class).toBe('jingle')
+    expect(SFX.combo.class).toBe('jingle')
+  })
+})
+
+// --- combo escalation coverage (phase 7b CP3, review finding) -------------
+import { comboFreq, createGameAudio } from './sfx'
+import type { AudioEngine, VoiceSpec } from './engine'
+
+describe('comboFreq — pitch rises with the chain, clamped to the ladder', () => {
+  it('indexes the ladder by count', () => {
+    expect(comboFreq(1)).toBe(523.3) // C5
+    expect(comboFreq(2)).toBe(587.3) // D5
+    expect(comboFreq(6)).toBe(1046.5) // C6
+  })
+  it('rises monotonically over the ladder range', () => {
+    for (let n = 1; n < 8; n++) expect(comboFreq(n + 1)).toBeGreaterThan(comboFreq(n))
+  })
+  it('clamps count < 1 to the first rung and beyond the top to the last', () => {
+    expect(comboFreq(0)).toBe(comboFreq(1))
+    expect(comboFreq(-3)).toBe(comboFreq(1))
+    expect(comboFreq(8)).toBe(1318.5)
+    expect(comboFreq(99)).toBe(1318.5)
+  })
+})
+
+// Minimal Web Audio doubles: enough to run a VoiceSpec.build and read the
+// first oscillator's initial frequency (what comboFreq set).
+const mockParam = () => ({
+  value: 0,
+  setValueAtTime() {},
+  linearRampToValueAtTime() {},
+  exponentialRampToValueAtTime() {},
+})
+const mockOsc = () => ({
+  type: '' as OscillatorType,
+  frequency: mockParam(),
+  detune: mockParam(),
+  connect() {},
+  start() {},
+  stop() {},
+  onended: null as (() => void) | null,
+})
+const mockGain = () => ({ gain: mockParam(), connect() {} })
+const mockCtx = {
+  currentTime: 0,
+  createOscillator: mockOsc,
+  createGain: mockGain,
+} as unknown as AudioContext
+function builtFreq(spec: VoiceSpec): number {
+  const { sources } = spec.build(mockCtx, mockGain() as unknown as GainNode)
+  return sources[0].frequency.value
+}
+
+describe('createGameAudio.onTickEvents — combo escalation wiring', () => {
+  const recordingEngine = () => {
+    const calls: Array<{ name: string; spec: VoiceSpec }> = []
+    const engine: AudioEngine = {
+      unlock() {},
+      play(name, spec) {
+        calls.push({ name, spec })
+      },
+      setMuted() {},
+      isMuted: () => false,
+      destroy() {},
+      counters: { created: 0, disposed: 0, active: 0 },
+      playedLog: [],
+    }
+    return { engine, calls }
+  }
+
+  it('plays the combo voice at the count-derived pitch (not a fixed one)', () => {
+    const { engine, calls } = recordingEngine()
+    const audio = createGameAudio(engine)
+    audio.onTickEvents([{ type: 'combo', count: 5 }])
+    const comboCall = calls.find((c) => c.name === 'combo')
+    expect(comboCall).toBeDefined()
+    if (!comboCall) return
+    // Escalation: the played voice matches comboVoice(5), NOT comboVoice(1).
+    expect(builtFreq(comboCall.spec)).toBeCloseTo(comboFreq(5), 3)
+    expect(comboFreq(5)).not.toBe(comboFreq(1))
+  })
+
+  it('escalates: a longer chain plays a higher pitch', () => {
+    const low = recordingEngine()
+    createGameAudio(low.engine).onTickEvents([{ type: 'combo', count: 1 }])
+    const high = recordingEngine()
+    createGameAudio(high.engine).onTickEvents([{ type: 'combo', count: 7 }])
+    const f1 = builtFreq(low.calls.find((c) => c.name === 'combo')!.spec)
+    const f7 = builtFreq(high.calls.find((c) => c.name === 'combo')!.spec)
+    expect(f7).toBeGreaterThan(f1)
+  })
+})

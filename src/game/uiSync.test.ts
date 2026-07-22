@@ -17,6 +17,7 @@ describe('buildSnapshot', () => {
       score: 0,
       lines: 0,
       level: 1,
+      combo: -1,
       queue: [],
       holdPieceId: null,
       holdUsed: false,
@@ -59,7 +60,7 @@ describe('diffSnapshots', () => {
     const next = buildSnapshot(game)
     const diff = diffSnapshots(null, next)
     expect(diff.phaseChanged).toBe('playing')
-    expect(diff.statsChanged).toEqual({ score: 0, lines: 0, level: 1 })
+    expect(diff.statsChanged).toEqual({ score: 0, lines: 0, level: 1, combo: -1 })
     expect(diff.queueChanged).toEqual(next.queue)
     expect(diff.holdChanged).toEqual({ pieceId: null, holdUsed: false })
   })
@@ -85,7 +86,7 @@ describe('diffSnapshots', () => {
     const prev = buildSnapshot(game)
     game.score += 2
     expect(diffSnapshots(prev, buildSnapshot(game))).toEqual({
-      statsChanged: { score: 2, lines: 0, level: 1 },
+      statsChanged: { score: 2, lines: 0, level: 1, combo: -1 },
     })
   })
 
@@ -120,5 +121,35 @@ describe('diffSnapshots', () => {
     expect(diff.phaseChanged).toBe('playing')
     expect(diff.queueChanged).toHaveLength(5)
     expect(diff.statsChanged).toBeUndefined()
+  })
+})
+
+// --- combo in the stats channel (phase 7b CP3) ----------------------------
+describe('combo in the HUD snapshot', () => {
+  it('carries the session combo counter', () => {
+    const game = createGame(SEED)
+    game.combo = 3
+    expect(buildSnapshot(game).combo).toBe(3)
+  })
+
+  it('the menu snapshot has no combo (−1)', () => {
+    expect(buildSnapshot(null).combo).toBe(-1)
+  })
+
+  it('a combo change alone emits statsChanged carrying the new combo', () => {
+    const base = buildSnapshot(createGame(SEED))
+    const next = { ...base, combo: base.combo + 1 }
+    const diff = diffSnapshots(base, next)
+    expect(diff.statsChanged).toEqual({
+      score: next.score,
+      lines: next.lines,
+      level: next.level,
+      combo: next.combo,
+    })
+  })
+
+  it('no statsChanged when score/lines/level/combo are all unchanged', () => {
+    const snap = buildSnapshot(createGame(SEED))
+    expect(diffSnapshots(snap, { ...snap }).statsChanged).toBeUndefined()
   })
 })

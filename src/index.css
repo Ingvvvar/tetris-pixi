@@ -136,6 +136,50 @@ body {
   text-shadow: 0 0 10px rgba(102, 230, 255, 0.25);
 }
 
+/* Combo counter (phase 7b): warm accent, appears only mid-chain. */
+.hud-combo-label {
+  color: #ffcf6b;
+}
+
+.hud-combo {
+  color: #ffe066;
+  text-shadow: 0 0 12px rgba(255, 224, 102, 0.5);
+}
+
+/* Transient T-Spin banner (phase 7b): centered over the well, brief glow. */
+.tspin-banner {
+  position: absolute;
+  top: 34%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 20;
+  padding: 8px 22px;
+  border-radius: 999px;
+  font-size: clamp(20px, 5vw, 34px);
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #1a1206;
+  background: linear-gradient(180deg, #ffe89a, #ffcf3a);
+  box-shadow: 0 0 28px rgba(255, 207, 58, 0.6), 0 0 8px rgba(255, 255, 255, 0.5) inset;
+  pointer-events: none;
+  white-space: nowrap;
+  animation: tspin-pop 1.2s ease-out forwards;
+}
+
+@keyframes tspin-pop {
+  0% { opacity: 0; transform: translate(-50%, -50%) scale(0.7); }
+  12% { opacity: 1; transform: translate(-50%, -50%) scale(1.08); }
+  22% { transform: translate(-50%, -50%) scale(1); }
+  75% { opacity: 1; }
+  100% { opacity: 0; transform: translate(-50%, -60%) scale(1); }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tspin-banner {
+    animation: none;
+  }
+}
+
 .next-queue {
   list-style: none;
   display: flex;

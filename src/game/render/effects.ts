@@ -43,10 +43,15 @@ const PULSE_ALPHA = 0.6
 /** Frame-pulse stroke: same neon cyan as the well border (final palette: CP4). */
 const PULSE_COLOR = 0x66e6ff
 const FLASH_COLOR = 0xffffff
+/** T-spin flash (phase 7b CP3): a warm gold wash over the whole well. */
+const TSPIN_FLASH_MS = 260
+const TSPIN_FLASH_COLOR = 0xffe066
+const TSPIN_FLASH_ALPHA_FULL = 0.5
+const TSPIN_FLASH_ALPHA_MINI = 0.3
 
 type OverlayDirective = Extract<
   EffectDirective,
-  { kind: 'lockFlash' | 'dropTrail' | 'rowFlash' | 'framePulse' }
+  { kind: 'lockFlash' | 'dropTrail' | 'rowFlash' | 'framePulse' | 'tSpinFlash' }
 >
 
 const OVERLAY_MS: Record<OverlayDirective['kind'], number> = {
@@ -54,6 +59,7 @@ const OVERLAY_MS: Record<OverlayDirective['kind'], number> = {
   dropTrail: TRAIL_MS,
   rowFlash: ROW_FLASH_MS,
   framePulse: PULSE_MS,
+  tSpinFlash: TSPIN_FLASH_MS,
 }
 
 interface ActiveOverlay {
@@ -147,6 +153,7 @@ export function createEffects(renderer: Renderer): EffectsLayer {
       case 'dropTrail':
       case 'rowFlash':
       case 'framePulse':
+      case 'tSpinFlash':
         overlays.push({ directive, elapsedMs: 0 })
         break
     }
@@ -199,6 +206,13 @@ export function createEffects(renderer: Renderer): EffectsLayer {
         g.rect(1.5, PEEK_HEIGHT + 1.5, WELL_WIDTH - 3, WELL_HEIGHT - 3)
           .stroke({ width: 3, color: PULSE_COLOR, alpha: PULSE_ALPHA * fade })
         break
+      case 'tSpinFlash': {
+        // A warm gold wash over the whole visible well; brighter for a full spin.
+        const peak = directive.variant === 'full' ? TSPIN_FLASH_ALPHA_FULL : TSPIN_FLASH_ALPHA_MINI
+        g.rect(0, PEEK_HEIGHT, WELL_WIDTH, WELL_HEIGHT)
+          .fill({ color: TSPIN_FLASH_COLOR, alpha: peak * fade })
+        break
+      }
     }
   }
 

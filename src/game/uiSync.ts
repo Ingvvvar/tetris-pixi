@@ -13,6 +13,8 @@ export interface UiSnapshot {
   score: number
   lines: number
   level: number
+  /** Combo counter (SPEC §7): −1 outside a chain; the HUD shows it when ≥ 1. */
+  combo: number
   /** A fresh copy — never the live core array. */
   queue: readonly PieceId[]
   holdPieceId: PieceId | null
@@ -25,6 +27,7 @@ const MENU_SNAPSHOT: UiSnapshot = {
   score: 0,
   lines: 0,
   level: 1,
+  combo: -1,
   queue: [],
   holdPieceId: null,
   holdUsed: false,
@@ -37,6 +40,7 @@ export function buildSnapshot(session: GameState | null): UiSnapshot {
     score: session.score,
     lines: session.lines,
     level: session.level,
+    combo: session.combo,
     queue: [...session.queue],
     holdPieceId: session.hold,
     holdUsed: session.holdUsed,
@@ -46,7 +50,7 @@ export function buildSnapshot(session: GameState | null): UiSnapshot {
 /** Channels to emit; a missing key means "unchanged, emit nothing". */
 export interface UiSyncEvents {
   phaseChanged?: GamePhase
-  statsChanged?: { score: number; lines: number; level: number }
+  statsChanged?: { score: number; lines: number; level: number; combo: number }
   queueChanged?: readonly PieceId[]
   holdChanged?: { pieceId: PieceId | null; holdUsed: boolean }
 }
@@ -70,9 +74,15 @@ export function diffSnapshots(prev: UiSnapshot | null, next: UiSnapshot): UiSync
     prev === null ||
     prev.score !== next.score ||
     prev.lines !== next.lines ||
-    prev.level !== next.level
+    prev.level !== next.level ||
+    prev.combo !== next.combo
   ) {
-    out.statsChanged = { score: next.score, lines: next.lines, level: next.level }
+    out.statsChanged = {
+      score: next.score,
+      lines: next.lines,
+      level: next.level,
+      combo: next.combo,
+    }
   }
   if (prev === null || !sameQueue(prev.queue, next.queue)) {
     out.queueChanged = next.queue // already a detached copy (buildSnapshot)

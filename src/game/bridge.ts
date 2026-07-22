@@ -53,11 +53,13 @@ export function createEmitter<Events extends Record<string, unknown>>(): Emitter
  */
 export interface GameEvents extends Record<string, unknown> {
   phaseChanged: GamePhase
-  statsChanged: { score: number; lines: number; level: number }
+  statsChanged: { score: number; lines: number; level: number; combo: number }
   queueChanged: readonly PieceId[]
   holdChanged: { pieceId: PieceId | null; holdUsed: boolean }
   /** Emitted AFTER React subscribes (init) and on every toggle (phase 7). */
   muteChanged: boolean
+  /** Transient T-spin banner (phase 7b): the HUD shows it briefly, then clears. */
+  tSpin: { variant: 'mini' | 'full'; lines: number }
 }
 
 /**

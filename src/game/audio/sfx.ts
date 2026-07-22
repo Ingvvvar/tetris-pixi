@@ -28,6 +28,8 @@ export type SfxName =
   | 'menu'
   | 'pauseBlip'
   | 'resumeBlip'
+  | 'tspin'
+  | 'combo'
 
 function osc(ctx: AudioContext, type: OscillatorType, freq: number): OscillatorNode {
   const node = ctx.createOscillator()
@@ -135,6 +137,28 @@ function arp(
 // Scale reference (C major, Hz): A3 220 · C4 261.6 · D4 293.7 · E4 329.6 ·
 // F4 349.2 · G4 392 · A4 440 · C5 523.3 · E5 659.3 · G5 784 · C6 1046.5 ·
 // G6 1568. The musical voices share this so they read as one instrument.
+/** Rising C-major-pentatonic ladder for the combo ping — pitch climbs with the chain. */
+const COMBO_LADDER = [523.3, 587.3, 659.3, 784.0, 880.0, 1046.5, 1174.7, 1318.5]
+
+/**
+ * Combo ping frequency (pure): rises with the chain length, clamped to the
+ * ladder [count 1 .. ladder length]. Unit-tested — the escalation math is the
+ * one testable part of the combo voice (the envelope itself is browser-verified).
+ */
+export function comboFreq(count: number): number {
+  return COMBO_LADDER[Math.min(Math.max(count, 1), COMBO_LADDER.length) - 1]
+}
+
+/**
+ * A short bright combo ping (phase 7b CP3); its pitch RISES with the chain
+ * length. The SFX table holds combo 1; the orchestrator overrides the voice
+ * with comboVoice(count) at play time.
+ */
+export function comboVoice(count: number): VoiceSpec {
+  const freq = comboFreq(count)
+  return blip('jingle', 'triangle', freq, freq * 1.5, 0.09, 0.34)
+}
+
 export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
   // --- fx: short, per-name throttled; kept quiet because they repeat ---
   move: blip('fx', 'triangle', 205, 172, 0.028, 0.14),
@@ -303,6 +327,12 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
   menu: arp('jingle', 'triangle', [659.3, 523.3], 0.11, 0.3, { octave: false }), // descending "home"
   pauseBlip: blip('jingle', 'sine', 620, 440, 0.08, 0.26),
   resumeBlip: blip('jingle', 'sine', 440, 620, 0.08, 0.26),
+
+  // T-spin (SPEC §12): a bright, recognisable reward — leaps by fifths/octaves,
+  // higher and punchier than a line clear, in the same C-major family.
+  tspin: arp('jingle', 'triangle', [523.3, 784.0, 1046.5, 1318.5], 0.06, 0.46), // C5 G5 C6 E6
+  // Combo: static entry is chain length 1; the orchestrator escalates the pitch.
+  combo: comboVoice(1),
 }
 
 /**
@@ -314,6 +344,9 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
 export function sfxForTickEvents(events: readonly TickEvent[]): SfxName[] {
   const out: SfxName[] = []
   const hardDropInBatch = events.some((e) => e.type === 'hardDropped')
+  // A T-spin (SPEC §12) plays its own bright jingle instead of the normal clear
+  // melody — the tspin sound REPLACES clearN/tetris in the same batch.
+  const tSpinInBatch = events.some((e) => e.type === 'tSpin')
   for (const event of events) {
     switch (event.type) {
       case 'pieceMoved':
@@ -332,13 +365,21 @@ export function sfxForTickEvents(events: readonly TickEvent[]): SfxName[] {
         if (!hardDropInBatch) out.push('lock')
         break
       case 'linesCleared':
-        out.push(event.tetris ? 'tetris' : (`clear${Math.min(event.rows.length, 3)}` as SfxName))
+        if (!tSpinInBatch) {
+          out.push(event.tetris ? 'tetris' : (`clear${Math.min(event.rows.length, 3)}` as SfxName))
+        }
         break
       case 'levelChanged':
         out.push('levelUp')
         break
       case 'pieceHeld':
         out.push('hold')
+        break
+      case 'tSpin':
+        out.push('tspin')
+        break
+      case 'combo':
+        out.push('combo')
         break
       case 'gameOver':
         out.push('gameOver')
@@ -377,7 +418,16 @@ export function createGameAudio(engine: AudioEngine = createAudioEngine()): Game
   return {
     unlock: () => engine.unlock(),
     onTickEvents: (events) => {
-      for (const name of sfxForTickEvents(events)) engine.play(name, SFX[name])
+      // Combo escalates its pitch with the chain length (phase 7b CP3): the
+      // pure mapping yields the 'combo' name, the count picks the voice.
+      const comboEvent = events.find((e) => e.type === 'combo')
+      for (const name of sfxForTickEvents(events)) {
+        if (name === 'combo' && comboEvent !== undefined) {
+          engine.play('combo', comboVoice(comboEvent.count))
+        } else {
+          engine.play(name, SFX[name])
+        }
+      }
     },
     onAction: (action) => {
       const name = ACTION_SFX[action]
