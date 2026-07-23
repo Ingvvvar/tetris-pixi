@@ -11,6 +11,18 @@ export const TICK_MS = 1000 / LOGIC_HZ
  */
 export const MAX_FRAME_MS = 250
 
+// --- Modes (phase 9) ---
+/** Sprint: clear this many lines as fast as possible (goal = min time). */
+export const SPRINT_TARGET_LINES = 40
+/**
+ * Ultra: play for exactly this many ticks (goal = max score). 120 s × 60 Hz.
+ * Kept in TICKS, not ms: the timer and its records derive from tickCount, never
+ * wall-clock, so two runs of equal length are bit-identical (float TICK_MS is
+ * for display only). The limit is checked AFTER a tick is processed, so a clear
+ * landing on the final tick counts (boundary pinned: 7199 plays, 7200 ends).
+ */
+export const ULTRA_LIMIT_TICKS = 120 * LOGIC_HZ
+
 // --- Board geometry (guideline: 10x40, bottom 20 rows visible) ---
 export const BOARD_COLS = 10
 export const BOARD_ROWS = 40

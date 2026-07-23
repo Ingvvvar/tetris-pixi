@@ -732,6 +732,11 @@ describe('full determinism (SPEC §13 phase 3): scripted inputs, any slicing', (
     // catch the divergence. Their presence here proves they are exercised.
     expect(oneByOne.state.status).toBe('playing')
     expect(oneByOne.state.tickCount).toBe(TOTAL)
+    // Phase 9: the new state fields (mode + stat counters) ride the full
+    // deep-equal above, so they are proven slicing-invariant. Anti-vacuity —
+    // the script actually exercises them (many hard-drop locks accumulate).
+    expect(oneByOne.state.mode).toBe('marathon')
+    expect(oneByOne.state.piecesPlaced).toBeGreaterThan(0)
     const allEvents = oneByOne.journal.flatMap((e) => e.events)
     for (const type of [
       'pieceSpawned',
@@ -1317,14 +1322,20 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
       'holdUsed',
       'level',
       'lines',
+      'maxCombo',
+      'mode',
+      'piecesPlaced',
       'queue',
       'rngState',
       'score',
       'softDropping',
       'status',
+      'tetrisCount',
       'tickCount',
+      'tspinCount',
     ])
     expect(game.status).toBe('playing')
+    expect(game.mode).toBe('marathon')
     expect(game.tickCount).toBe(0)
     expect(game.score).toBe(0)
     expect(game.lines).toBe(0)
@@ -1333,6 +1344,10 @@ describe('createGame full freshness (phase 6: restart resets everything)', () =>
     expect(game.combo).toBe(-1)
     expect(game.softDropping).toBe(false)
     expect(game.gravityAcc).toBe(0)
+    expect(game.piecesPlaced).toBe(0)
+    expect(game.tetrisCount).toBe(0)
+    expect(game.tspinCount).toBe(0)
+    expect(game.maxCombo).toBe(0)
     expect(game.hold).toBeNull()
     expect(game.holdUsed).toBe(false)
     expect(game.queue).toHaveLength(QUEUE_LENGTH)

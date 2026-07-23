@@ -2,11 +2,37 @@
 
 ## Состояние для продолжения (конец сессии 13)
 
-**Где мы**: Фазы 7 и 7b закрыты. **ФАЗА 8 (Game Feel + ретро-CRT) ЗАКРЫТА** —
-CP1 + CP2 + CP3 + 3 задачи приёмки (тач-откат `c78dd4b`, портрет-вёрстка
-`194d6f9`, fullscreen+PWA `778c8f0`). **+ 2 задачи по раскладке (A, B) РЕАЛИЗОВАНЫ,
-ЖДУТ КОММИТА** (working tree: `index.css`, `ui/Hud.tsx`, `ui/GestureHints.tsx`,
-`ui/MenuOverlay.tsx` — src/game/core не тронут).
+**Где мы**: Фазы 7, 7b, **8 ЗАКРЫТЫ** (CP1-CP3 + 3 задачи приёмки + 2 задачи
+раскладки: колодец edge-to-edge `6370e43`, подсказки по устройству `94d94ee`).
+**ФАЗА 9 (режимы + мета-петля) НАЧАТА — CP1 (core) РЕАЛИЗОВАН, ЖДЁТ КОММИТА.**
+
+**Фаза 9 CP1 — core: режимы + завершение + таймер + счётчики** ✅ реализован,
+TDD (working tree: `core/modes.ts`+`modes.test.ts` (новые), правки
+`core/gameState.ts`, `core/constants.ts`, пины `gameState.test.ts`). **465 тест**
+(+19), lint, build, **детерминизм Фазы 3 зелёный** (новые поля едут через
+structuredClone, deep-equal их покрывает + анти-вакуити `piecesPlaced>0`).
+- `GameMode = marathon|sprint|ultra` + `GameState.mode`; `createGame(seed, mode)`.
+  Счётчики (в core, детерминированы): `piecesPlaced`, `tetrisCount`, `tspinCount`,
+  `maxCombo`. Инвентарь-гард ключей GameState обновлён.
+- **Завершение**: Sprint `lines ≥ 40` → `gameOver{reason:'complete'}` (после
+  очистки в lockActivePiece, спавна нет); Ultra `tickCount ≥ 7200` →
+  `gameOver{reason:'timeUp'}`. reason расширен `blockOut|lockOut|complete|timeUp`.
+- **Таймер из tickCount, не wall-clock**: `elapsedMs(tickCount)=tickCount×TICK_MS`
+  (только показ), `remainingTicks(mode,tick)` (ultra). Пин: одинаковый tickCount →
+  строгое равенство. `modes.ts` — чистый, без импорта GameState (нет цикла).
+- **⚠️ ГРАНИЦА Ultra (осознанное решение, дополнение #3)**: проверка лимита
+  **ПОСЛЕ обработки тика** — `applyUltraLimit` вызывается во ВСЕХ точках выхода
+  `tickGame` (в т.ч. abortTick/hardDrop). Значит **тик 7200 доигрывается**:
+  Tetris/очистка на 7200-м тике **засчитывается**. Пин 7199/7200/7201: 7199 —
+  playing, 7200 — timeUp (и очистка на нём в зачёте), 7201 недостижим (tickGame
+  выходит при status≠playing, инкремента нет). Гард `status==='playing'` — фейл
+  на 7200 остаётся lockOut, не timeUp.
+- **Records — в ТИКАХ, не мс (дополнение #1)**: результат Sprint = `tickCount`
+  (целое) → сравнение целочисленное, без накопленной float-ошибки TICK_MS
+  (тот же класс, что кривая гравитации Ф4). мс выводятся только для показа.
+  Сама запись/сравнение рекордов — CP2 (вне core).
+- **Sprint DNF ≠ рекорд (дополнение #2)**: top-out до 40 линий = lockOut, НЕ
+  complete (пин есть). Незавершённую попытку CP4 подаст как «не результат».
 
 **Задача A — максимизация колодца (edge-to-edge по ширине)**. Причина «~85%»:
 портрет держал 10px декоративный padding + 2-строчный HUD, съедавшие высоту,

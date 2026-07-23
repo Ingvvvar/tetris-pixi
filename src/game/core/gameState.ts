@@ -25,8 +25,11 @@ import {
   SOFT_DROP_POINTS_PER_ROW,
   SPAWN_COL,
   SPAWN_TOP_ROW,
+  SPRINT_TARGET_LINES,
+  ULTRA_LIMIT_TICKS,
   VISIBLE_ROWS,
 } from './constants'
+import type { GameMode } from './modes'
 import { gravityUnitsPerTick } from './gravity'
 import {
   comboScore,
@@ -91,7 +94,12 @@ export type TickEvent =
   | { type: 'tSpin'; variant: 'mini' | 'full'; lines: number }
   /** Combo chain length (SPEC §7); emitted only for a real combo (count ≥ 1). */
   | { type: 'combo'; count: number }
-  | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' }
+  /**
+   * Session end (phase 9). Failures: 'blockOut' / 'lockOut' (top-out). Mode
+   * successes: 'complete' (Sprint reached the line target) / 'timeUp' (Ultra
+   * time ran out). The Game Over screen frames success vs a failed attempt.
+   */
+  | { type: 'gameOver'; reason: 'blockOut' | 'lockOut' | 'complete' | 'timeUp' }
 
 export interface ActivePiece {
   pieceId: PieceId
@@ -155,6 +163,8 @@ export function makeActivePiece(
 
 export interface GameState {
   status: GameStatus
+  /** Game mode (phase 9): drives the completion condition below. */
+  mode: GameMode
   tickCount: number
   /** Seeded PRNG state — the only source of randomness in core. */
   rngState: number
@@ -191,6 +201,16 @@ export interface GameState {
    * bank a backlog that would teleport the piece off a ledge.
    */
   gravityAcc: number
+  // --- End-of-game stats (phase 9): pure counters, incremented in core so they
+  // are deterministic and ride structuredClone. Drive the Game Over screen. ---
+  /** Total pieces locked — feeds PPS on the stats screen. */
+  piecesPlaced: number
+  /** Number of 4-line clears. */
+  tetrisCount: number
+  /** Number of T-spins (any variant, including 0-line). */
+  tspinCount: number
+  /** Highest combo counter reached this game (0 if never chained). */
+  maxCombo: number
 }
 
 /** Spawn anchor (SPEC §2): bbox left edge at column 3, top row at row 21. */
@@ -198,9 +218,10 @@ export function spawnAnchor(pieceId: PieceId): { col: number; row: number } {
   return { col: SPAWN_COL, row: SPAWN_TOP_ROW - (PIECES[pieceId].size - 1) }
 }
 
-export function createGame(seed: number = DEFAULT_SEED): GameState {
+export function createGame(seed: number = DEFAULT_SEED, mode: GameMode = 'marathon'): GameState {
   const game: GameState = {
     status: 'playing',
+    mode,
     tickCount: 0,
     rngState: seed,
     board: createBoard(),
@@ -216,6 +237,10 @@ export function createGame(seed: number = DEFAULT_SEED): GameState {
     combo: -1,
     softDropping: false,
     gravityAcc: 0,
+    piecesPlaced: 0,
+    tetrisCount: 0,
+    tspinCount: 0,
+    maxCombo: 0,
   }
   // The first spawn's event is dropped: nothing subscribes before createGame
   // returns; the render reads the state directly.
@@ -302,6 +327,7 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   lockPiece(game.board, pieceId, rotation, col, row)
   game.active = null
   game.holdUsed = false // one hold per piece: the budget renews on lock
+  game.piecesPlaced++ // phase 9 stat (PPS): every lock counts
   const events: TickEvent[] = [{ type: 'pieceLocked', pieceId, cells }]
 
   // Lock out (SPEC §8): judged on the ORIGINAL locked cells, BEFORE the clear
@@ -336,6 +362,8 @@ export function lockActivePiece(game: GameState): TickEvent[] {
     const b2bBonus = difficult && game.backToBack
     game.score += lineClearScore(cleared.length, game.level, game.backToBack, spin)
     game.combo++
+    if (game.combo > game.maxCombo) game.maxCombo = game.combo // phase 9 stat
+    if (isTetris) game.tetrisCount++ // phase 9 stat
     game.score += comboScore(game.combo, game.level)
     game.backToBack = difficult // a difficult clear arms B2B; a normal one breaks it
     game.lines += cleared.length
@@ -355,12 +383,21 @@ export function lockActivePiece(game: GameState): TickEvent[] {
   // T-spin event (SPEC §12): emitted whenever a spin is detected, carrying the
   // lines it cleared, for the phase-7 audio/effects subscribers.
   if (spin !== 'none') {
+    game.tspinCount++ // phase 9 stat
     events.push({ type: 'tSpin', variant: spin, lines: cleared.length })
   }
 
   if (lockedOut) {
     game.status = 'gameover'
     events.push({ type: 'gameOver', reason: 'lockOut' })
+    return events
+  }
+  // Sprint (phase 9): reaching the line target ENDS the run — a success, so no
+  // new piece spawns. Judged after the clear updated game.lines; a top-out
+  // above already returned (a DNF is lockOut, never 'complete').
+  if (game.mode === 'sprint' && game.lines >= SPRINT_TARGET_LINES) {
+    game.status = 'gameover'
+    events.push({ type: 'gameOver', reason: 'complete' })
     return events
   }
   events.push(...spawnPiece(game))
@@ -612,6 +649,20 @@ export function resumeGame(game: GameState): TickEvent[] {
  * the fresh piece feels gravity starting from the NEXT tick (documented
  * 1-tick deviation from SPEC §2).
  */
+/**
+ * Ultra time limit (phase 9), checked AFTER a tick is processed so a clear that
+ * lands on the final tick still counts (boundary: tick 7199 plays, 7200 ends).
+ * Guarded on status 'playing' so it never overrides a top-out that ended the
+ * same tick. Runs at EVERY tickGame return point (including the abortTick path,
+ * e.g. a hard drop), so the limit fires exactly on the boundary tick.
+ */
+function applyUltraLimit(game: GameState, events: TickEvent[]): void {
+  if (game.mode === 'ultra' && game.status === 'playing' && game.tickCount >= ULTRA_LIMIT_TICKS) {
+    game.status = 'gameover'
+    events.push({ type: 'gameOver', reason: 'timeUp' })
+  }
+}
+
 export function tickGame(game: GameState, commands: readonly Command[]): TickEvent[] {
   // Full freeze after game over: the render loop keeps calling, nothing moves.
   if (game.status !== 'playing') return []
@@ -620,10 +671,12 @@ export function tickGame(game: GameState, commands: readonly Command[]): TickEve
   const ctx: TickContext = { timerArmed: false }
   for (const command of commands) {
     if (applyCommand(game, command, events, ctx) === 'abortTick') {
+      applyUltraLimit(game, events)
       return events
     }
   }
   applyGravity(game, events)
   applyLockStep(game, ctx, events)
+  applyUltraLimit(game, events)
   return events
 }
