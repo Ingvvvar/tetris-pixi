@@ -17,6 +17,7 @@ const GESTURES: Gesture[] = [
   { key: 'drag', glyph: 'gesture-drag', verb: 'Drag', what: 'move' },
   { key: 'tap', glyph: 'gesture-tap', verb: 'Tap', what: 'rotate' },
   { key: 'flick', glyph: 'gesture-flick', verb: 'Flick', what: 'drop' },
+  { key: 'swipe', glyph: 'gesture-swipe', verb: 'Swipe up', what: 'hold' },
 ]
 
 export function GestureHints() {
