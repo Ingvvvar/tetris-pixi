@@ -5,8 +5,40 @@
 **Где мы**: Фазы 7 и 7b закрыты; Фаза 8 CP1–CP3 закоммичены. **ПРИЁМКА
 Фазы 8 — 3 задачи-фикса, по одному коммиту на задачу** (пользователь: так
 проще откатывать тач-тюнинг). **Задача 1 (тач-откат) ПРИНЯТА на устройстве
-и закоммичена `c78dd4b`**; **Задача 2 (портрет-вёрстка) ГОТОВА, ЖДЁТ КОММИТА**;
-Задача 3 (fullscreen + PWA) — следующая.
+и закоммичена `c78dd4b`**; **Задача 2 (портрет-вёрстка) закоммичена**;
+**Задача 3 (fullscreen + PWA) ГОТОВА, ЖДЁТ КОММИТА** — последняя в приёмке.
+
+**Задача 3 — полный экран + PWA** (working tree: новые
+`ui/FullscreenToggle.tsx`, `public/manifest.webmanifest`, `public/sw.js`,
+`public/icon-{192,512,maskable-512}.png`; правки `index.html`, `main.tsx`,
+`MenuOverlay`/`PauseOverlay`, `index.css`; core не тронут).
+- **Fullscreen-тумблер** в меню и паузе: `requestFullscreen` по жесту, `.catch`
+  на отказ, `fullscreenchange` → синхрон подписи/`aria-checked`, feature-detect
+  (нет API — кнопка скрыта, iOS опирается на PWA). Проверено: клик → On
+  (`fullscreenElement=HTML`) → клик → Off (null), меню цело.
+- **PWA**: `manifest.webmanifest` (standalone, `start_url`/`scope` `.` → под
+  base, theme/bg `#0a0a12`, иконки 192/512 + maskable-512 — неон-T, сгенерены
+  рендером SVG через Chromium). `viewport-fit=cover` (уже был) + iOS-метатеги
+  + apple-touch-icon + `theme-color`. SW `sw.js` (runtime cache-first) —
+  регистрируется в PROD (в dev мешал бы HMR).
+- **Пути ассетов**: leading-slash (`/manifest.webmanifest`), НЕ `%BASE_URL%` —
+  Vite префиксует base в dev И build; `%BASE_URL%` ДВОИЛ base на dev-сервере
+  (`/tetris-pixi/tetris-pixi/...` → manifest 404). Проверено: dev и prod оба
+  дают `/tetris-pixi/manifest.webmanifest` (200).
+- **Letterbox при ресайзе (обязательная проверка)**: существующий
+  ResizeObserver пересчитал scale 1.082→1.642 при росте вьюпорта (симуляция
+  входа в fullscreen), `scale == min(cw/248, ch/536)` ДО и ПОСЛЕ,
+  **без петли** (scale стабилен между кадрами). **Тач px→колонка корректен**:
+  `getCellPx = CELL_SIZE×scale = 39.40` (дробный, без округления — дисциплина
+  CP4), маппинг 1:1 на новом scale (0.59кл→0, 1→1, 2→2, 3→3).
+- **Install-промпт (дополнение 3, ФАКТИЧЕСКИ)**: no-SW baseline в этом харнесе
+  чисто изолировать нельзя (headless ≠ Android Chrome), поэтому SW добавлен
+  сразу (пользователь пред-одобрил, + офлайн-плюс). Факт с SW: **`beforeinstall
+  prompt` СРАБОТАЛ** в headless Chromium, SW active+controller, **офлайн-загрузка
+  работает** (setOffline → reload → игра поднялась из кэша).
+- **Гейты**: build+**446 тест**+lint зелёные; детерминизм 6/6 (core 0 изменений);
+  **FPS после fullscreen-resize** (scale 1.64): медиана 8.3мс, max 9.4мс,
+  **0 кадров >1.5×**.
 
 **Задача 2 — портрет: next наезжал на статы, «LINES» обрезан** (working tree:
 только `index.css` — src/game не тронут). Диагноз замером на МАКСИМАЛЬНОМ

@@ -224,6 +224,14 @@ body {
   background: transparent;
 }
 
+/* Settings row (phase 8 task 3): CRT + Fullscreen toggles, wraps on narrow. */
+.settings-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: center;
+}
+
 /* Settings toggle (phase 8): CRT on/off in the menu & pause overlays. */
 .settings-toggle {
   margin-top: 6px;

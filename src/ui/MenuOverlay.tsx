@@ -1,4 +1,5 @@
 import { CrtToggle } from './CrtToggle'
+import { FullscreenToggle } from './FullscreenToggle'
 import { GestureHints } from './GestureHints'
 
 interface MenuOverlayProps {
@@ -29,7 +30,10 @@ export function MenuOverlay({ onPlay, crtEnabled, onToggleCrt }: MenuOverlayProp
         <p>← → move · ↑ / X rotate · Z rotate ccw · ↓ soft drop</p>
         <p>Space hard drop · C / Shift hold · Esc / P pause · swipe up to hold</p>
       </div>
-      <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
+      <div className="settings-row">
+        <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
+        <FullscreenToggle />
+      </div>
     </div>
   )
 }

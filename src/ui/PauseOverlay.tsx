@@ -1,4 +1,5 @@
 import { CrtToggle } from './CrtToggle'
+import { FullscreenToggle } from './FullscreenToggle'
 
 interface PauseOverlayProps {
   onResume: () => void
@@ -22,7 +23,10 @@ export function PauseOverlay({ onResume, onQuit, crtEnabled, onToggleCrt }: Paus
       <button type="button" className="btn" data-testid="quit-button" onClick={onQuit}>
         Quit to menu
       </button>
-      <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
+      <div className="settings-row">
+        <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
+        <FullscreenToggle />
+      </div>
     </div>
   )
 }
