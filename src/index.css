@@ -708,30 +708,39 @@ body {
 /* --- Portrait (mobile): HUD top bar, next x3 — placed LAST so these
    same-specificity overrides win the cascade over the base HUD rules. --- */
 @media (orientation: portrait) {
+  /* Task 2 (phase-8 acceptance): the two HUD bars STACK as full-width rows
+     above the well. Side-by-side (the old `auto auto` + space-between) forced
+     hold + SCORE/LEVEL/LINES and the next panel to share one row — with a
+     7-digit score (1 000 000+ is real in a long T-spin/B2B game) the content
+     ran ~446px wide and the next panel overran "LINES". Giving each bar the
+     whole screen width removes the competition entirely; the well (minmax 0,1fr)
+     just loses a little height, which portrait has to spare. */
   .app {
     grid-template-areas:
-      'hud-left hud-right'
-      'well well';
-    grid-template-columns: auto auto;
-    grid-template-rows: auto minmax(0, 1fr);
-    justify-content: space-between;
+      'hud-left'
+      'hud-right'
+      'well';
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: auto auto minmax(0, 1fr);
   }
 
   .hud {
     flex-direction: row;
     align-items: center;
-    gap: 8px;
+    justify-content: center;
+    gap: 14px;
+    min-width: 0;
   }
 
+  /* Each bar spans the full width and centres its own content. */
   .hud-left {
-    justify-self: start;
-    align-self: start;
+    justify-self: stretch;
+    align-self: center;
   }
 
   .hud-right {
-    justify-self: end;
-    align-self: start;
-    flex-direction: row-reverse;
+    justify-self: stretch;
+    align-self: center;
   }
 
   /* The queue panel is self-explanatory; the label doesn't fit at 390px. */
@@ -742,7 +751,7 @@ body {
   .hud-stats {
     grid-template-rows: auto auto;
     grid-auto-flow: column;
-    column-gap: 8px;
+    column-gap: 16px;
   }
 
   .hud-stats dt {
