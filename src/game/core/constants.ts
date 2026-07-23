@@ -95,14 +95,37 @@ export const TOUCH_TAP_MAX_MOVE_FRAC = 0.6
 /** A tap is at most this long (ms, inclusive). */
 export const TOUCH_TAP_MAX_MS = 200
 /**
- * Hard drop requires a stroke shorter than this (ms, strict). Tightened from
- * 150 in phase 8 CP2 (taste carryover): a sustained fast soft-drop drag runs
- * longer than a crisp flick, so a shorter window biases the soft/hard split
- * toward soft — fewer accidental hard drops. Final value confirmed on device.
+ * The single soft/hard-drop SPLIT POINT on the vertical axis (ms). It has a
+ * DUAL role, by design (phase 5 blocker B1):
+ *   1. Hard drop requires a downward stroke SHORTER than this (strict `<`).
+ *   2. Soft-drop-follow (dragTracker) engages only AFTER this (`>=`).
+ * Because it is ONE threshold, a downward gesture is EITHER a flick (hard drop)
+ * OR a sustained soft-drop drag — never both, and there is no dead zone between
+ * them. Do NOT split this into two constants: two thresholds reintroduce exactly
+ * that B1 failure (a gap where a gesture is neither, or an overlap where it is
+ * classified as a flick AND starts soft drop). Widening the window pushes BOTH
+ * roles out together (that is correct and intended).
+ *
+ * Phase 8 task 1: 130 → 180. CP2 had narrowed 150 → 130 to bias toward soft,
+ * but that was the WRONG direction — it misclassified genuine downward flicks
+ * (a natural swipe runs ~130–170ms) as soft drops, so the piece only sped up
+ * instead of dropping. The original phase-5 complaint was "let me slam the piece
+ * down", so hard drop must be made MORE confident, not less: a wider window
+ * (plus a softened velocity floor below) makes "≥2 cells down within the window"
+ * reliably drop. Anti-false-drop guards (distance floor + 2:1 dominance) are
+ * untouched. Final value confirmed on device.
  */
-export const TOUCH_FLICK_MAX_MS = 130
-/** Hard drop requires at least this vertical speed (cells/ms, inclusive). */
-export const TOUCH_FLICK_MIN_VEL = 0.02
+export const TOUCH_FLICK_MAX_MS = 180
+/**
+ * Hard drop requires at least this vertical speed (cells/ms, inclusive).
+ * Softened 0.02 → 0.012 (phase 8 task 1): the velocity floor scales with
+ * duration (floor = VEL·dur·cell), so at 0.02 it overtook the 2-cell distance
+ * floor past ~100ms and demanded an unnatural 3+ cells for a mid-window flick.
+ * At 0.012 the 2-cell distance floor is the binding gate across most of the
+ * <180ms window, so a normal-length swipe drops. Still non-zero — it refuses a
+ * slow deliberate descent that only drifts down.
+ */
+export const TOUCH_FLICK_MIN_VEL = 0.012
 /** Hard drop requires at least this downward distance (cells) — anti-twitch floor. */
 export const TOUCH_HARD_DROP_MIN_FRAC = 2
 /** Vertical gestures require |dy| >= this × |dx| (inclusive) — dominance. */

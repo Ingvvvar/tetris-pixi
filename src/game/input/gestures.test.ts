@@ -36,15 +36,17 @@ describe('classifyRelease — hard drop (the §9.2 accidental-hard-drop guards)'
     expect(classifyRelease(gesture(base))).toBe('hardDrop')
   })
 
-  it('duration EXACTLY at TOUCH_FLICK_MAX_MS (130) is NOT a hard drop (soft side)', () => {
-    // dy 80 clears the velocity floor at both 129ms (61.9px) and 130ms (62.4px),
-    // so ONLY the `< 130` duration gate differs between the two.
-    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 130 }))).toBeNull()
-    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 129 }))).toBe('hardDrop')
+  it('duration EXACTLY at TOUCH_FLICK_MAX_MS (180) is NOT a hard drop (soft side)', () => {
+    // dy 80 clears the velocity floor at both 179ms (51.6px) and 180ms (51.8px),
+    // so ONLY the `< 180` duration gate differs between the two. Widened from 130
+    // (phase 8 task 1): the earlier narrowing misclassified genuine flicks as soft.
+    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 180 }))).toBeNull()
+    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 179 }))).toBe('hardDrop')
   })
 
   it('|dy| EXACTLY at the distance floor (2 cells = 48px) qualifies; just below does not', () => {
-    // dur 100 → velocity floor = 0.02·100·24 = 48px, coincides with distance floor.
+    // dur 100 → velocity floor = 0.012·100·24 = 28.8px, BELOW the 48px distance
+    // floor, so the distance floor is the binding gate here.
     expect(classifyRelease(gesture({ ...base, dy: 48 }))).toBe('hardDrop')
     expect(classifyRelease(gesture({ ...base, dy: 47 }))).toBeNull()
   })
@@ -55,9 +57,12 @@ describe('classifyRelease — hard drop (the §9.2 accidental-hard-drop guards)'
   })
 
   it('velocity EXACTLY at the floor qualifies; just below does not', () => {
-    // dur 125 → velocity floor = 0.02·125·24 = 60px (> the 48px distance floor).
-    expect(classifyRelease(gesture({ ...base, dy: 60, durationMs: 125 }))).toBe('hardDrop')
-    expect(classifyRelease(gesture({ ...base, dy: 59, durationMs: 125 }))).toBeNull()
+    // dur 175 (inside the < 180 window) → velocity floor = 0.012·175·24 = 50.4px,
+    // ABOVE the 48px distance floor, so velocity is the binding gate. Same float
+    // expression as the classifier → bit-exact boundary.
+    const need = 0.012 * 175 * CELL
+    expect(classifyRelease(gesture({ ...base, dy: need, durationMs: 175 }))).toBe('hardDrop')
+    expect(classifyRelease(gesture({ ...base, dy: need - 0.001, durationMs: 175 }))).toBeNull()
   })
 
   it('a SUB-FLOOR fast downward twitch is never a hard drop (accidental-hard-drop guard)', () => {
@@ -116,17 +121,19 @@ describe('classifyRelease — fractional cellPx (letterbox scale 0.833)', () => 
     const floor = 2 * FRAC_CELL // 39.984px — same expression as the classifier
     const base = { moved: true, durationMs: 100, dx: 0, cellPx: FRAC_CELL } as const
     // dy exactly on the floor: qualifies (inclusive >=); velocity holds too
-    // (0.02 * 100 * 19.992 = 39.984 <= dy — exactly on the velocity gate as well).
+    // (0.012 * 100 * 19.992 = 23.99 <= dy — well under the distance floor here).
     expect(classifyRelease(gesture({ ...base, dy: floor }))).toBe('hardDrop')
     // A hair below the floor: NOT a hard drop (the anti-twitch guard).
     expect(classifyRelease(gesture({ ...base, dy: floor - 0.001 }))).toBeNull()
   })
 
   it('velocity gate scales with the fractional cell (short slow stroke ≠ drop)', () => {
-    // Long distance but too slow for its duration: vel = 0.02 cells/ms means
-    // dy must be >= 0.02 * dur * cellPx; one ULP under → refused.
-    const dur = 110 // still inside the flick window (< 130)
-    const need = 0.02 * dur * FRAC_CELL // 55.98px
+    // Long distance but too slow for its duration: vel = 0.012 cells/ms means
+    // dy must be >= 0.012 * dur * cellPx; one ULP under → refused. dur 175 is
+    // inside the < 180 window AND past the point where the velocity floor
+    // overtakes the 2-cell distance floor, so velocity is the binding gate.
+    const dur = 175
+    const need = 0.012 * dur * FRAC_CELL // 41.98px (> 2·19.992 = 39.984 distance floor)
     const base = { moved: true, durationMs: dur, dx: 0, cellPx: FRAC_CELL } as const
     expect(classifyRelease(gesture({ ...base, dy: need }))).toBe('hardDrop')
     expect(classifyRelease(gesture({ ...base, dy: need - 0.001 }))).toBeNull()
