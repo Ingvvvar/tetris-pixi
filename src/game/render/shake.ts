@@ -7,8 +7,12 @@ export const SHAKE_MS = 300
 export const SHAKE_AMPLITUDE_PX = 3
 
 export interface Shake {
-  /** (Re)start at full amplitude; jitters immediately (pre-update render). */
-  trigger(): void
+  /**
+   * (Re)start the shake; jitters immediately (pre-update render). An optional
+   * `amplitude` overrides the constructor default for THIS shake — a light
+   * hard-drop bump vs a full Tetris shake (phase 8 CP2).
+   */
+  trigger(amplitude?: number): void
   update(deltaMs: number): void
   readonly offsetX: number
   readonly offsetY: number
@@ -25,10 +29,11 @@ export function createShake(
   let active = false
   let offsetX = 0
   let offsetY = 0
+  let currentAmplitude = amplitudePx // set per trigger (light vs full)
 
   /** amplitude × (1 − p) × rand[−1, 1], x then y (the test-pinned draw order). */
   const jitter = (): void => {
-    const amp = amplitudePx * (1 - elapsedMs / durationMs)
+    const amp = currentAmplitude * (1 - elapsedMs / durationMs)
     offsetX = amp * (rng() * 2 - 1)
     offsetY = amp * (rng() * 2 - 1)
   }
@@ -40,9 +45,10 @@ export function createShake(
   }
 
   return {
-    trigger() {
+    trigger(amplitude = amplitudePx) {
       active = true
       elapsedMs = 0
+      currentAmplitude = amplitude
       jitter()
     },
 

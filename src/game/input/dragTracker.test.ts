@@ -70,9 +70,9 @@ describe('dragStep — soft-drop engagement (partitioned at the flick window)', 
     expect(run([sample({ dy: 60, dx: 0, elapsedMs: 300 })]).commands).toEqual(['softDropOn'])
   })
 
-  it('engages EXACTLY at TOUCH_FLICK_MAX_MS (150), not before', () => {
-    expect(run([sample({ dy: 60, elapsedMs: 150 })]).commands).toEqual(['softDropOn'])
-    expect(run([sample({ dy: 60, elapsedMs: 149 })]).commands).toEqual([]) // still flick window
+  it('engages EXACTLY at TOUCH_FLICK_MAX_MS (130), not before', () => {
+    expect(run([sample({ dy: 60, elapsedMs: 130 })]).commands).toEqual(['softDropOn'])
+    expect(run([sample({ dy: 60, elapsedMs: 129 })]).commands).toEqual([]) // still flick window
   })
 
   it('does not engage soft drop on a horizontal drag (dominance fails)', () => {

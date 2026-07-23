@@ -36,11 +36,11 @@ describe('classifyRelease — hard drop (the §9.2 accidental-hard-drop guards)'
     expect(classifyRelease(gesture(base))).toBe('hardDrop')
   })
 
-  it('duration EXACTLY at TOUCH_FLICK_MAX_MS (150) is NOT a hard drop (soft side)', () => {
-    // dy 80 clears the velocity floor at both 149ms (71.5px) and 150ms (72px),
-    // so ONLY the `< 150` duration gate differs between the two.
-    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 150 }))).toBeNull()
-    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 149 }))).toBe('hardDrop')
+  it('duration EXACTLY at TOUCH_FLICK_MAX_MS (130) is NOT a hard drop (soft side)', () => {
+    // dy 80 clears the velocity floor at both 129ms (61.9px) and 130ms (62.4px),
+    // so ONLY the `< 130` duration gate differs between the two.
+    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 130 }))).toBeNull()
+    expect(classifyRelease(gesture({ ...base, dy: 80, durationMs: 129 }))).toBe('hardDrop')
   })
 
   it('|dy| EXACTLY at the distance floor (2 cells = 48px) qualifies; just below does not', () => {
@@ -125,7 +125,7 @@ describe('classifyRelease — fractional cellPx (letterbox scale 0.833)', () => 
   it('velocity gate scales with the fractional cell (short slow stroke ≠ drop)', () => {
     // Long distance but too slow for its duration: vel = 0.02 cells/ms means
     // dy must be >= 0.02 * dur * cellPx; one ULP under → refused.
-    const dur = 140 // still inside the flick window (< 150)
+    const dur = 110 // still inside the flick window (< 130)
     const need = 0.02 * dur * FRAC_CELL // 55.98px
     const base = { moved: true, durationMs: dur, dx: 0, cellPx: FRAC_CELL } as const
     expect(classifyRelease(gesture({ ...base, dy: need }))).toBe('hardDrop')

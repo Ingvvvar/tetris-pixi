@@ -30,6 +30,8 @@ export const PARTICLE_POOL = 768
 const SHARD_TEXTURE_RADIUS = 4
 const SHARD_SPEED_PX_S = 170
 const TETRIS_SPEED_FACTOR = 1.4
+/** Hard-drop shake amplitude (px) — deliberately weak; tuned on device. */
+const SHAKE_LIGHT_PX = 1.2
 
 // Overlay envelopes: duration ms / peak alpha; all fade as (1−p)².
 const LOCK_FLASH_MS = 100
@@ -86,7 +88,7 @@ export interface EffectsLayer {
   destroy(): void
 }
 
-export function createEffects(renderer: Renderer): EffectsLayer {
+export function createEffects(renderer: Renderer, reduceMotion = false): EffectsLayer {
   const root = new Container()
 
   // Mask = the visible well rectangle, in wellRoot-local coordinates. The
@@ -147,7 +149,11 @@ export function createEffects(renderer: Renderer): EffectsLayer {
         collapse.add(directive.rows)
         break
       case 'shake':
-        shake.trigger()
+        // Full for a Tetris, a weak tunable bump for a hard drop (it happens
+        // dozens of times a game — must not fatigue). Still base+offset, so the
+        // well returns to EXACTLY (PAD, PAD) after decay (CP3 acceptance).
+        // Reduced motion suppresses the shake entirely (phase 8 CP2).
+        if (!reduceMotion) shake.trigger(directive.strength === 'light' ? SHAKE_LIGHT_PX : undefined)
         break
       case 'lockFlash':
       case 'dropTrail':

@@ -245,3 +245,31 @@ describe('effectsForTickEvents — T-spin flash (phase 7b CP3)', () => {
     expect(effectsForTickEvents([{ type: 'combo', count: 3 }])).toEqual([])
   })
 })
+
+// --- shake strength: light hard-drop vs full Tetris (phase 8 CP2) ---------
+describe('effectsForTickEvents — shake strength (phase 8 CP2)', () => {
+  const shakeOf = (ds: ReturnType<typeof effectsForTickEvents>) => ds.find((d) => d.kind === 'shake')
+
+  it('a Tetris shakes FULL', () => {
+    expect(shakeOf(effectsForTickEvents([tetrisClear]))).toEqual({ kind: 'shake', strength: 'full' })
+  })
+
+  it('a hard-drop lock (no clear) shakes LIGHT', () => {
+    const ds = effectsForTickEvents([{ type: 'hardDropped', rows: 8 }, locked])
+    expect(shakeOf(ds)).toEqual({ kind: 'shake', strength: 'light' })
+  })
+
+  it('a hard drop into a non-Tetris clear stays LIGHT (the clear adds no shake)', () => {
+    const ds = effectsForTickEvents([{ type: 'hardDropped', rows: 3 }, locked, singleClear])
+    expect(shakeOf(ds)).toEqual({ kind: 'shake', strength: 'light' })
+  })
+
+  it('a hard-drop TETRIS shakes FULL only — no double shake', () => {
+    const ds = effectsForTickEvents([{ type: 'hardDropped', rows: 2 }, locked, tetrisClear])
+    expect(ds.filter((d) => d.kind === 'shake')).toEqual([{ kind: 'shake', strength: 'full' }])
+  })
+
+  it('a natural lock with no clear and no hard drop does NOT shake', () => {
+    expect(shakeOf(effectsForTickEvents([locked]))).toBeUndefined()
+  })
+})

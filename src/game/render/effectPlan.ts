@@ -24,7 +24,8 @@ export type EffectDirective =
       tetris: boolean
     }
   | { kind: 'collapse'; rows: number[] }
-  | { kind: 'shake' }
+  /** Screen shake: 'full' for a Tetris, 'light' for a hard-drop lock (phase 8 CP2). */
+  | { kind: 'shake'; strength: 'light' | 'full' }
   | { kind: 'framePulse' }
   /** A bright full-well flash for a T-spin (SPEC §12); brighter for a full spin. */
   | { kind: 'tSpinFlash'; variant: 'mini' | 'full' }
@@ -32,6 +33,10 @@ export type EffectDirective =
 export function effectsForTickEvents(events: readonly TickEvent[]): EffectDirective[] {
   const out: EffectDirective[] = []
   const hardDropped = events.find((e) => e.type === 'hardDropped')
+  // A Tetris shakes FULL; a plain hard-drop lock shakes LIGHT — but a
+  // hard-drop Tetris shakes FULL only (no double), so the light shake is
+  // suppressed when a Tetris is in the batch.
+  const tetrisInBatch = events.some((e) => e.type === 'linesCleared' && e.tetris)
   for (const event of events) {
     switch (event.type) {
       case 'pieceLocked': {
@@ -58,6 +63,10 @@ export function effectsForTickEvents(events: readonly TickEvent[]): EffectDirect
             heightRows: Math.min(hardDropped.rows, TRAIL_MAX_ROWS),
           })
         }
+        // The hard drop's weight: a light shake (unless a Tetris already shakes).
+        if (hardDropped !== undefined && !tetrisInBatch) {
+          out.push({ kind: 'shake', strength: 'light' })
+        }
         break
       }
       case 'linesCleared': {
@@ -75,7 +84,7 @@ export function effectsForTickEvents(events: readonly TickEvent[]): EffectDirect
           tetris: event.tetris,
         })
         out.push({ kind: 'collapse', rows: [...event.rows] })
-        if (event.tetris) out.push({ kind: 'shake' })
+        if (event.tetris) out.push({ kind: 'shake', strength: 'full' })
         break
       }
       case 'levelChanged':

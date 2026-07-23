@@ -274,7 +274,7 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
       thump.frequency.exponentialRampToValueAtTime(42, t + 0.14)
       thump.connect(out)
       out.gain.setValueAtTime(0.0001, t)
-      out.gain.linearRampToValueAtTime(0.48, t + 0.002)
+      out.gain.linearRampToValueAtTime(0.55, t + 0.002) // phase 8 CP2: heavier weight
       out.gain.exponentialRampToValueAtTime(0.001, t + 0.16)
       const impact = osc(ctx, 'triangle', 300)
       impact.frequency.exponentialRampToValueAtTime(90, t + 0.06)

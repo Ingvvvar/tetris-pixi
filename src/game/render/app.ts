@@ -10,14 +10,18 @@ import { isPieceId, type PieceId } from '../core/pieces'
 import {
   BOARD_COLS,
   CELL_SIZE,
+  GRAVITY_UNITS_PER_ROW,
   PEEK_ROWS,
   PIECE_COLORS,
   STATS_EMIT_MIN_INTERVAL_MS,
+  TICK_MS,
   VISIBLE_ROWS,
 } from '../core/constants'
 import { boardRowToScreenY, PEEK_HEIGHT, WELL_HEIGHT, WELL_WIDTH } from './geometry'
 import { createEffects } from './effects'
 import { createCrtFilter } from './crt'
+import { fallOffsetRows } from './interp'
+import { gravityUnitsPerTick } from '../core/gravity'
 import { isMobileDevice, loadCrtEnabled, prefersReducedMotion, resolveCrt } from '../settings'
 import {
   createGame,
@@ -193,9 +197,10 @@ function drawCell(
   row: number,
   pieceId: PieceId,
   yOffsetPx = 0,
+  alphaMul = 1,
 ): void {
   if (row >= VISIBLE_ROWS + PEEK_ROWS) return
-  const alpha = row >= VISIBLE_ROWS ? PEEK_ALPHA : 1
+  const alpha = (row >= VISIBLE_ROWS ? PEEK_ALPHA : 1) * alphaMul
   const x = col * CELL_SIZE
   const y = boardRowToScreenY(row) + yOffsetPx
   const color = PIECE_COLORS[pieceId]
@@ -226,11 +231,26 @@ function drawGhostCell(
  * pre-clear position; the active piece and ghost stay unshifted (deliberate,
  * reviewed plan: they live in post-clear coordinates already).
  */
+/**
+ * Active-piece render modifiers (phase 8 CP2, visual-only): `yOffsetPx` is the
+ * smooth-fall interpolation (interp.ts) applied to the active piece ONLY —
+ * the ghost and hit-testing stay on the discrete logical row. `alpha` is the
+ * spawn/rotate micro-animation. `draw:false` is the hard-drop hit-pause, which
+ * briefly hides the active piece AND its ghost (the impact hold) — core keeps
+ * ticking regardless.
+ */
+interface ActivePieceRender {
+  yOffsetPx: number
+  alpha: number
+  draw: boolean
+}
+
 function redrawPieces(
   glow: Graphics,
   pieces: Graphics,
   game: GameState,
-  rowYOffsetPx?: (row: number) => number,
+  rowYOffsetPx: ((row: number) => number) | undefined,
+  active: ActivePieceRender,
 ): void {
   glow.clear()
   pieces.clear()
@@ -241,9 +261,10 @@ function redrawPieces(
       if (isPieceId(id)) drawCell(pieces, glow, col, row, id, yOffset)
     }
   }
-  if (game.active) {
+  if (game.active && active.draw) {
     const { pieceId, rotation, col, row } = game.active
-    // Ghost (SPEC §4): purely derived, drawn under the piece, only when apart.
+    // Ghost (SPEC §4): purely derived, drawn under the piece, only when apart —
+    // at the DISCRETE landing row, never the interpolated offset.
     const ghostRow = dropRow(game)
     if (ghostRow !== row) {
       for (const [c, r] of pieceCells(pieceId, rotation, col, ghostRow)) {
@@ -251,7 +272,7 @@ function redrawPieces(
       }
     }
     for (const [c, r] of pieceCells(pieceId, rotation, col, row)) {
-      drawCell(pieces, glow, c, r, pieceId)
+      drawCell(pieces, glow, c, r, pieceId, active.yOffsetPx, active.alpha)
     }
   }
 }
@@ -296,7 +317,12 @@ export async function createGameApp(
   wellRoot.addChild(piecesLayer)
   // Effects (phase 7 CP3): pooled shards + additive flashes above the
   // pieces, masked to the well rectangle. A pure event subscriber.
-  const effects = createEffects(app.renderer)
+  // Reduced motion (phase 8 CP2, a11y / weak devices) gates the whole feel
+  // layer: the screen shake (in effects) and the spawn/rotate/hit-pause
+  // micro-animations below. The smooth-fall interpolation stays — it makes the
+  // fall LESS jarring, not more. Read once (the OS setting rarely flips mid-play).
+  const reduceMotion = prefersReducedMotion()
+  const effects = createEffects(app.renderer, reduceMotion)
   wellRoot.addChild(effects.root)
   scene.addChild(wellRoot)
   app.stage.addChild(scene)
@@ -505,6 +531,43 @@ export async function createGameApp(
   window.addEventListener('blur', onWindowBlur)
   document.addEventListener('visibilitychange', onVisibilityChange)
 
+  // --- Active-piece game feel (phase 8 CP2, render-only) ---
+  // Spawn fades the piece in; a rotation gives a quick alpha "pop"; a hard drop
+  // holds the active piece hidden for a capped few ms (the impact hit-pause).
+  // ALL gated off under reduced motion. Core is never touched by any of this.
+  const SPAWN_ANIM_MS = 90
+  const ROTATE_ANIM_MS = 70
+  const ROTATE_ANIM_FROM = 0.5
+  const HIT_PAUSE_MS = 35
+  let animFrom = 1
+  let animElapsed = 1 // start settled (alpha 1)
+  let animDur = 1
+  let hitPauseMs = 0
+  const startActiveAnim = (from: number, durMs: number): void => {
+    if (reduceMotion) return
+    animFrom = from
+    animElapsed = 0
+    animDur = durMs
+  }
+
+  /** Per-frame active-piece render modifiers: interp offset, anim alpha, hit-pause. */
+  const computeActiveRender = (game: GameState): ActivePieceRender => {
+    if (!game.active) return { yOffsetPx: 0, alpha: 1, draw: true }
+    const grounded = dropRow(game) === game.active.row
+    const offsetRows = fallOffsetRows({
+      gravityAcc: game.gravityAcc,
+      gravityUnitsPerRow: GRAVITY_UNITS_PER_ROW,
+      gravityRatePerTick: gravityUnitsPerTick(game.level),
+      accumulatorMs,
+      tickMs: TICK_MS,
+      grounded,
+    })
+    const t = Math.min(animElapsed / animDur, 1)
+    const ease = 1 - (1 - t) * (1 - t) // ease-out quad
+    const alpha = animElapsed >= animDur ? 1 : animFrom + (1 - animFrom) * ease
+    return { yOffsetPx: offsetRows * CELL_SIZE, alpha, draw: hitPauseMs <= 0 }
+  }
+
   // Fixed-tick loop with an accumulator (core/loop.ts). Runs ONLY while
   // playing: while paused the buffer must NOT drain (its soft-drop commands
   // wait for resume), DAS must not charge, and the accumulator must not bank
@@ -527,6 +590,10 @@ export async function createGameApp(
           if (event.type === 'tSpin') {
             gameBridge.emit('tSpin', { variant: event.variant, lines: event.lines })
           }
+          // Phase 8 CP2 game feel (render-only triggers):
+          else if (event.type === 'pieceSpawned') startActiveAnim(0, SPAWN_ANIM_MS)
+          else if (event.type === 'pieceRotated') startActiveAnim(ROTATE_ANIM_FROM, ROTATE_ANIM_MS)
+          else if (event.type === 'hardDropped' && !reduceMotion) hitPauseMs = HIT_PAUSE_MS
         }
       }
     }
@@ -534,15 +601,24 @@ export async function createGameApp(
     // but freeze while paused — the pause overlay must show a still well.
     // After game over they keep settling (shards fall out); in the menu the
     // dispatch path has already reset them, so updating is a no-op.
-    if (session === null || session.status !== 'paused') effects.update(ticker.deltaMS)
+    // Effects + feel animations advance on FRAME time, frozen while paused (the
+    // pause overlay shows a still well). The hit-pause counter is render-only:
+    // the tick loop and pendingCommands drain above ran unconditionally, so no
+    // input is ever lost on a paused-independent visual hold (phase 8 CP2).
+    if (session === null || session.status !== 'paused') {
+      effects.update(ticker.deltaMS)
+      animElapsed += ticker.deltaMS
+      if (hitPauseMs > 0) hitPauseMs = Math.max(0, hitPauseMs - ticker.deltaMS)
+    }
     // Screen shake: strictly base+offset, never `+=` — the well must sit at
     // EXACTLY (CONTENT_PAD, CONTENT_PAD) once the shake has decayed.
     wellRoot.position.set(CONTENT_PAD + effects.shakeX, CONTENT_PAD + effects.shakeY)
     // Every frame, not only ticking ones: debug.lockAndSpawn (dev) mutates
     // the session outside the tick path, and the diff is cheap.
     syncToReact({ forceStats: impact })
-    if (session !== null) redrawPieces(glowLayer, piecesLayer, session, effects.rowYOffsetPx)
-    else {
+    if (session !== null) {
+      redrawPieces(glowLayer, piecesLayer, session, effects.rowYOffsetPx, computeActiveRender(session))
+    } else {
       // The menu well is empty, not the last game's frame.
       glowLayer.clear()
       piecesLayer.clear()

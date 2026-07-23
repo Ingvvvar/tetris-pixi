@@ -133,3 +133,30 @@ describe('createShake (phase 7 CP3)', () => {
     expect(Math.abs(s.offsetY)).toBeLessThanOrEqual(SHAKE_AMPLITUDE_PX)
   })
 })
+
+// --- per-trigger amplitude (phase 8 CP2: light hard-drop vs full Tetris) ---
+describe('createShake — per-trigger amplitude (phase 8 CP2)', () => {
+  it('trigger(amplitude) overrides the jitter amplitude for that shake', () => {
+    const s = createShake(300, 3, () => 1) // constructor amp 3
+    s.trigger(1) // a light hard-drop shake
+    expect(s.offsetX).toBe(1)
+    expect(s.offsetY).toBe(1)
+  })
+
+  it('trigger() with no argument keeps the constructor amplitude (Tetris = full)', () => {
+    const s = createShake(300, 3, () => 1)
+    s.trigger()
+    expect(s.offsetX).toBe(3)
+  })
+
+  it('a light shake decays by the same curve and settles to EXACTLY 0', () => {
+    const s = createShake(300, 3, () => 1)
+    s.trigger(1)
+    s.update(150) // half duration → 1 × 0.5
+    expect(s.offsetX).toBe(0.5)
+    s.update(150)
+    expect(s.active).toBe(false)
+    expect(s.offsetX).toBe(0)
+    expect(s.offsetY).toBe(0)
+  })
+})

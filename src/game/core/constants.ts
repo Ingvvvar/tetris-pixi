@@ -94,8 +94,13 @@ export const TOUCH_DRAG_STEP_FRAC = 0.6
 export const TOUCH_TAP_MAX_MOVE_FRAC = 0.6
 /** A tap is at most this long (ms, inclusive). */
 export const TOUCH_TAP_MAX_MS = 200
-/** Hard drop requires a stroke shorter than this (ms, strict). */
-export const TOUCH_FLICK_MAX_MS = 150
+/**
+ * Hard drop requires a stroke shorter than this (ms, strict). Tightened from
+ * 150 in phase 8 CP2 (taste carryover): a sustained fast soft-drop drag runs
+ * longer than a crisp flick, so a shorter window biases the soft/hard split
+ * toward soft — fewer accidental hard drops. Final value confirmed on device.
+ */
+export const TOUCH_FLICK_MAX_MS = 130
 /** Hard drop requires at least this vertical speed (cells/ms, inclusive). */
 export const TOUCH_FLICK_MIN_VEL = 0.02
 /** Hard drop requires at least this downward distance (cells) — anti-twitch floor. */
