@@ -71,19 +71,25 @@ export function Hud({ stats, queue, hold, muted, tSpin, onHold, onPause, onToggl
           )}
         </button>
         <dl className="hud-stats">
-          <dt>Score</dt>
-          <dd data-testid="hud-score">{stats.score}</dd>
-          <dt>Level</dt>
-          <dd data-testid="hud-level">{stats.level}</dd>
-          <dt>Lines</dt>
-          <dd data-testid="hud-lines">{stats.lines}</dd>
+          <div className="stat">
+            <dt>Score</dt>
+            <dd data-testid="hud-score">{stats.score}</dd>
+          </div>
+          <div className="stat">
+            <dt>Level</dt>
+            <dd data-testid="hud-level">{stats.level}</dd>
+          </div>
+          <div className="stat">
+            <dt>Lines</dt>
+            <dd data-testid="hud-lines">{stats.lines}</dd>
+          </div>
           {stats.combo >= 1 && (
-            <>
+            <div className="stat stat-combo">
               <dt className="hud-combo-label">Combo</dt>
               <dd className="hud-combo" data-testid="hud-combo">
                 ×{stats.combo}
               </dd>
-            </>
+            </div>
           )}
         </dl>
       </aside>
