@@ -376,6 +376,19 @@ export async function createGameApp(
   // (StrictMode twin stays inert); destroy() below closes it.
   const audio = createGameAudio()
 
+  // Menu ambient (phase 8 CP3): a soft pad RE-TRIGGERED on a timer while in the
+  // menu — but only after the first gesture flips audioUnlocked, so the attract
+  // background animates silently until then and the audio graph stays at 0/0/0
+  // before any user input (the unlock invariant). Primed to AMBIENT_PERIOD_MS so
+  // the first eligible frame fires immediately (e.g. right on quit-to-menu).
+  const AMBIENT_PERIOD_MS = 4800
+  let audioUnlocked = false
+  let ambientAccMs = AMBIENT_PERIOD_MS
+  const unlockAudio = (): void => {
+    audio.unlock()
+    audioUnlocked = true
+  }
+
   /** Derived UI phase — never stored (single source of truth: the session). */
   const phase = (): GamePhase => (session === null ? 'menu' : session.status)
 
@@ -483,7 +496,7 @@ export async function createGameApp(
    * background autopause.
    */
   const onSystemKey = (action: SystemAction): void => {
-    audio.unlock()
+    unlockAudio()
     switch (action) {
       case 'pause':
         dispatch(phase() === 'paused' ? 'resume' : 'pause')
@@ -512,7 +525,7 @@ export async function createGameApp(
   const input = createInput(app.canvas, push, () => CELL_SIZE * scale, onSystemKey)
 
   const offUiAction = commandBridge.on('uiAction', (action) => {
-    audio.unlock() // every uiAction originates from a user gesture (click/tap)
+    unlockAudio() // every uiAction originates from a user gesture (click/tap)
     if (action === 'hold') push('hold')
     else if (action === 'toggleMute') toggleMute()
     else if (action === 'toggleCrt') applyCrt() // React persisted it; re-read + re-apply
@@ -548,6 +561,24 @@ export async function createGameApp(
     animFrom = from
     animElapsed = 0
     animDur = durMs
+  }
+
+  /**
+   * Menu-ambient timer (phase 8 CP3): fire one pad when in the menu, unlocked
+   * and unmuted, then re-arm. Off the menu it stays primed so it fires the
+   * instant we return (quit / game over → menu). Each pad is a self-terminating
+   * one-shot, so nothing accumulates in the audio graph (leak gate stays valid).
+   */
+  const updateAmbient = (deltaMs: number): void => {
+    if (phase() !== 'menu' || !audioUnlocked || audio.isMuted()) {
+      ambientAccMs = AMBIENT_PERIOD_MS // primed to fire on re-entry
+      return
+    }
+    ambientAccMs += deltaMs
+    if (ambientAccMs >= AMBIENT_PERIOD_MS) {
+      audio.playAmbient()
+      ambientAccMs = 0
+    }
   }
 
   /** Per-frame active-piece render modifiers: interp offset, anim alpha, hit-pause. */
@@ -610,6 +641,8 @@ export async function createGameApp(
       animElapsed += ticker.deltaMS
       if (hitPauseMs > 0) hitPauseMs = Math.max(0, hitPauseMs - ticker.deltaMS)
     }
+    // Menu ambience runs on frame time, independent of the session (menu only).
+    updateAmbient(ticker.deltaMS)
     // Screen shake: strictly base+offset, never `+=` — the well must sit at
     // EXACTLY (CONTENT_PAD, CONTENT_PAD) once the shake has decayed.
     wellRoot.position.set(CONTENT_PAD + effects.shakeX, CONTENT_PAD + effects.shakeY)

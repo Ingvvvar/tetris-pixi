@@ -187,3 +187,60 @@ describe('createGameAudio.onTickEvents — combo escalation wiring', () => {
     expect(f7).toBeGreaterThan(f1)
   })
 })
+
+// --- Phase 8 CP3: menu↔game transition whoosh + menu ambient wiring --------
+// The whoosh is a physical "swish" layered under the big screen-change jingles
+// (start / quit-to-menu), NOT the minor pause/resume blips. The menu ambient is
+// a soft pad the orchestrator RE-TRIGGERS on a timer while in the menu — but
+// ONLY after the first user gesture (unlock), so before any gesture the audio
+// graph stays at 0/0/0 (the unlock invariant is enforced in the engine; here we
+// pin the facade routing that app.ts drives).
+describe('createGameAudio — transition whoosh & menu ambient (phase 8 CP3)', () => {
+  const recordingEngine = () => {
+    const calls: Array<{ name: string; spec: VoiceSpec }> = []
+    const engine: AudioEngine = {
+      unlock() {},
+      play(name, spec) {
+        calls.push({ name, spec })
+      },
+      setMuted() {},
+      isMuted: () => false,
+      destroy() {},
+      counters: { created: 0, disposed: 0, active: 0 },
+      playedLog: [],
+    }
+    return { engine, calls }
+  }
+
+  it('a game-start transition layers the whoosh under the start jingle', () => {
+    const { engine, calls } = recordingEngine()
+    createGameAudio(engine).onAction('start')
+    expect(calls.map((c) => c.name)).toEqual(['whoosh', 'start'])
+  })
+
+  it('a quit-to-menu transition also whooshes, under the menu jingle', () => {
+    const { engine, calls } = recordingEngine()
+    createGameAudio(engine).onAction('quitToMenu')
+    expect(calls.map((c) => c.name)).toEqual(['whoosh', 'menu'])
+  })
+
+  it('the minor pause/resume transitions do NOT whoosh (only their blip)', () => {
+    const pause = recordingEngine()
+    createGameAudio(pause.engine).onAction('pause')
+    expect(pause.calls.map((c) => c.name)).toEqual(['pauseBlip'])
+    const resume = recordingEngine()
+    createGameAudio(resume.engine).onAction('resume')
+    expect(resume.calls.map((c) => c.name)).toEqual(['resumeBlip'])
+  })
+
+  it('playAmbient plays the menu ambient pad voice', () => {
+    const { engine, calls } = recordingEngine()
+    createGameAudio(engine).playAmbient()
+    expect(calls.map((c) => c.name)).toEqual(['menuAmbient'])
+  })
+
+  it('whoosh and menuAmbient are jingle-class (bypass the fx flood limiter)', () => {
+    expect(SFX.whoosh.class).toBe('jingle')
+    expect(SFX.menuAmbient.class).toBe('jingle')
+  })
+})

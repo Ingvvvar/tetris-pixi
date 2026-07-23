@@ -30,6 +30,8 @@ export type SfxName =
   | 'resumeBlip'
   | 'tspin'
   | 'combo'
+  | 'whoosh'
+  | 'menuAmbient'
 
 function osc(ctx: AudioContext, type: OscillatorType, freq: number): OscillatorNode {
   const node = ctx.createOscillator()
@@ -333,6 +335,66 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
   tspin: arp('jingle', 'triangle', [523.3, 784.0, 1046.5, 1318.5], 0.06, 0.46), // C5 G5 C6 E6
   // Combo: static entry is chain length 1; the orchestrator escalates the pitch.
   combo: comboVoice(1),
+
+  // Phase 8 CP3 — menu/first-10s voices, gated behind the first user gesture.
+  // Whoosh: a soft rising "swish" layered UNDER the big menu↔game jingles (a
+  // physical sense of movement between screens). Two detuned triangles sweep up
+  // together; quick attack, fast fade. Low in the mix so the jingle still leads.
+  whoosh: {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const dur = 0.19
+      const a = osc(ctx, 'triangle', 200)
+      a.frequency.exponentialRampToValueAtTime(1250, t + dur)
+      const b = osc(ctx, 'triangle', 200)
+      b.detune.value = -16
+      b.frequency.exponentialRampToValueAtTime(1250, t + dur)
+      a.connect(out)
+      b.connect(out)
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.13, t + 0.02)
+      out.gain.exponentialRampToValueAtTime(0.001, t + dur)
+      return { sources: [a, b], stopAt: t + dur + 0.02 }
+    },
+  },
+
+  // Menu ambient: a calm C-major synth pad (root + fifth + octave) with a slow
+  // swell and a gentle detune drift — an 80s "attract" bed. The orchestrator
+  // RE-TRIGGERS it on a timer while in the menu, but only after unlock: each
+  // instance is a self-terminating one-shot (like every other voice), so the
+  // leak gate stays valid and nothing plays before the first gesture.
+  menuAmbient: {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const dur = 5.5
+      const root = osc(ctx, 'sine', 130.8) // C3
+      root.connect(out)
+      const fifth = osc(ctx, 'sine', 196.0) // G3
+      const fifthGain = ctx.createGain()
+      fifthGain.gain.value = 0.5
+      fifth.connect(fifthGain)
+      fifthGain.connect(out)
+      const oct = osc(ctx, 'triangle', 261.6) // C4
+      const octGain = ctx.createGain()
+      octGain.gain.value = 0.3
+      oct.connect(octGain)
+      octGain.connect(out)
+      // Slow swell in, long hold, slow release — a very low, non-fatiguing bed.
+      out.gain.setValueAtTime(0.0001, t)
+      out.gain.linearRampToValueAtTime(0.07, t + 1.2)
+      out.gain.setValueAtTime(0.07, t + dur - 1.4)
+      out.gain.exponentialRampToValueAtTime(0.0008, t + dur)
+      // A slow LFO wobbles the octave's detune for a living, warm pad.
+      const drift = osc(ctx, 'sine', 0.12)
+      const driftGain = ctx.createGain()
+      driftGain.gain.value = 3
+      drift.connect(driftGain)
+      driftGain.connect(oct.detune)
+      return { sources: [drift, root, fifth, oct], stopAt: t + dur + 0.05 }
+    },
+  },
 }
 
 /**
@@ -402,11 +464,20 @@ const ACTION_SFX: Readonly<Record<AudioAction, SfxName>> = {
   resume: 'resumeBlip',
 }
 
+/**
+ * The big screen changes (menu↔game) get a whoosh layered under their jingle;
+ * the minor pause/resume blips do not (phase 8 CP3). Reachable only post-unlock,
+ * same as every ACTION_SFX voice.
+ */
+const TRANSITION_WHOOSH: ReadonlySet<AudioAction> = new Set(['start', 'quitToMenu'])
+
 export interface GameAudio {
   /** Call from user-gesture paths only (onSystemKey / uiAction handlers). */
   unlock(): void
   onTickEvents(events: readonly TickEvent[]): void
   onAction(action: AudioAction): void
+  /** Fire one menu-ambient pad instance (orchestrator re-triggers on a timer). */
+  playAmbient(): void
   toggleMuted(): boolean
   isMuted(): boolean
   destroy(): void
@@ -430,9 +501,12 @@ export function createGameAudio(engine: AudioEngine = createAudioEngine()): Game
       }
     },
     onAction: (action) => {
+      // Whoosh first so it sits UNDER the jingle's onset (phase 8 CP3).
+      if (TRANSITION_WHOOSH.has(action)) engine.play('whoosh', SFX.whoosh)
       const name = ACTION_SFX[action]
       engine.play(name, SFX[name])
     },
+    playAmbient: () => engine.play('menuAmbient', SFX.menuAmbient),
     toggleMuted: () => {
       const next = !engine.isMuted()
       engine.setMuted(next)

@@ -9,6 +9,7 @@ import {
   resolveCrt,
   saveCrtEnabled,
 } from './game/settings'
+import { AttractBackground } from './ui/AttractBackground'
 import { CrtOverlay } from './ui/CrtOverlay'
 import { GameCanvas } from './ui/GameCanvas'
 import { GameOverOverlay } from './ui/GameOverOverlay'
@@ -32,10 +33,13 @@ export default function App() {
   const [tSpin, setTSpin] = useState<TSpinBanner | null>(null)
   const [crtEnabled, setCrtEnabled] = useState(loadCrtEnabled)
   // Device class and motion preference are read once (they don't change mid-play);
-  // the config re-resolves only when the user toggles CRT.
+  // the config re-resolves only when the user toggles CRT. reducedMotion also
+  // gates the attract-background animation (phase 8 CP3): under it the falling
+  // tetrominoes are dropped and only the static grid remains.
+  const reducedMotion = useMemo(() => prefersReducedMotion(), [])
   const crtConfig = useMemo(
-    () => resolveCrt({ enabled: crtEnabled, mobile: isMobileDevice(), reducedMotion: prefersReducedMotion() }),
-    [crtEnabled],
+    () => resolveCrt({ enabled: crtEnabled, mobile: isMobileDevice(), reducedMotion }),
+    [crtEnabled, reducedMotion],
   )
 
   useEffect(() => {
@@ -86,6 +90,9 @@ export default function App() {
   return (
     <div className="app">
       <GameCanvas />
+      {/* Attract background sits UNDER the CRT overlay (menu only) so its
+          scanlines/vignette wash over the drifting tetrominoes. */}
+      {phase === 'menu' && <AttractBackground animated={!reducedMotion} />}
       <CrtOverlay config={crtConfig} />
       {inSession && (
         <Hud
