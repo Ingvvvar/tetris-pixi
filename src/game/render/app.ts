@@ -22,6 +22,7 @@ import { createEffects } from './effects'
 import { createCrtFilter } from './crt'
 import { fallOffsetRows } from './interp'
 import { gravityUnitsPerTick } from '../core/gravity'
+import { remainingTicks, type GameMode } from '../core/modes'
 import { isMobileDevice, loadCrtEnabled, prefersReducedMotion, resolveCrt } from '../settings'
 import {
   createGame,
@@ -419,13 +420,39 @@ export async function createGameApp(
         : next
   }
 
+  // Selected mode (phase 9): set from the menu via the setMode command; start
+  // AND restart use it, so re-starting a Sprint stays Sprint. Persists across a
+  // quit-to-menu so the menu shows the last choice.
+  let selectedMode: GameMode = 'marathon'
+  // Timer throttle: the last emitted tenth-of-a-second (in display ticks). -1
+  // forces the first frame of a session to emit its initial time.
+  let lastTimeTenth = -1
+
   /** Shared by start and restart: reset input FIRST, then flush, then create. */
   const startSession = (): void => {
     input.reset()
     pendingCommands.length = 0 // stale commands must not reach the new game's first tick
     accumulatorMs = 0
     effects.reset() // a shake/collapse mid-flight must not bleed into the new game
-    session = createGame(devSeed ?? freshSeed())
+    lastTimeTenth = -1 // re-emit the timer from the new session's first frame
+    session = createGame(devSeed ?? freshSeed(), selectedMode)
+  }
+
+  /**
+   * Mode timer (phase 9): emit the display value (Sprint = elapsed ticks, Ultra
+   * = remaining) ONLY when the shown tenth changes — ≤10 Hz, never per-frame
+   * (CLAUDE.md rule 4). Frozen automatically while paused (tickCount stops, so
+   * the tenth stops changing). Marathon has no timer.
+   */
+  const emitTimeIfChanged = (): void => {
+    if (session === null || session.mode === 'marathon') return
+    const displayTicks =
+      session.mode === 'sprint' ? session.tickCount : remainingTicks('ultra', session.tickCount)
+    const tenth = Math.floor(displayTicks / 6) // 6 ticks = 0.1 s
+    if (tenth !== lastTimeTenth) {
+      lastTimeTenth = tenth
+      gameBridge.emit('timeChanged', displayTicks)
+    }
   }
 
   const dispatch = (action: PhaseAction): void => {
@@ -530,6 +557,11 @@ export async function createGameApp(
     else if (action === 'toggleMute') toggleMute()
     else if (action === 'toggleCrt') applyCrt() // React persisted it; re-read + re-apply
     else dispatch(action)
+  })
+
+  // Menu mode selection (phase 9): remembered here so start/restart both use it.
+  const offSetMode = commandBridge.on('setMode', (mode) => {
+    selectedMode = mode
   })
 
   // Autopause (SPEC §10): its own listeners, deliberately separate from the
@@ -643,6 +675,8 @@ export async function createGameApp(
     }
     // Menu ambience runs on frame time, independent of the session (menu only).
     updateAmbient(ticker.deltaMS)
+    // Mode timer (phase 9): self-throttled to the displayed tenth (≤10 Hz).
+    emitTimeIfChanged()
     // Screen shake: strictly base+offset, never `+=` — the well must sit at
     // EXACTLY (CONTENT_PAD, CONTENT_PAD) once the shake has decayed.
     wellRoot.position.set(CONTENT_PAD + effects.shakeX, CONTENT_PAD + effects.shakeY)
@@ -668,6 +702,7 @@ export async function createGameApp(
       app.ticker.remove(gameLoop)
       resizeObserver.disconnect()
       offUiAction()
+      offSetMode()
       window.removeEventListener('blur', onWindowBlur)
       document.removeEventListener('visibilitychange', onVisibilityChange)
       input.destroy()

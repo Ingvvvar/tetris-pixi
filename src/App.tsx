@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react'
 import { commandBridge, gameBridge, type UiAction } from './game/bridge'
 import type { GamePhase } from './game/core/machine'
+import type { GameMode } from './game/core/modes'
 import type { PieceId } from './game/core/pieces'
 import {
   isMobileDevice,
@@ -32,6 +33,12 @@ export default function App() {
   const [muted, setMuted] = useState(false)
   const [tSpin, setTSpin] = useState<TSpinBanner | null>(null)
   const [crtEnabled, setCrtEnabled] = useState(loadCrtEnabled)
+  // Mode (phase 9): the menu selects it; App and the orchestrator hold it in
+  // sync (a setMode command mirrors this state), so the HUD reads the active
+  // game's mode from here and restart keeps it. `time` is the mode timer's
+  // display value in ticks (Sprint elapsed / Ultra remaining), pushed ≤10 Hz.
+  const [mode, setMode] = useState<GameMode>('marathon')
+  const [time, setTime] = useState(0)
   // Device class and motion preference are read once (they don't change mid-play);
   // the config re-resolves only when the user toggles CRT. reducedMotion also
   // gates the attract-background animation (phase 8 CP3): under it the falling
@@ -57,6 +64,7 @@ export default function App() {
       gameBridge.on('holdChanged', setHold),
       gameBridge.on('muteChanged', setMuted),
       gameBridge.on('tSpin', setTSpin),
+      gameBridge.on('timeChanged', setTime),
     ]
     return () => {
       for (const off of offs) off()
@@ -73,6 +81,11 @@ export default function App() {
 
   const send = (action: UiAction): void => {
     commandBridge.emit('uiAction', action)
+  }
+
+  const selectMode = (next: GameMode): void => {
+    setMode(next)
+    commandBridge.emit('setMode', next) // the orchestrator uses it on start/restart
   }
 
   const toggleCrt = (): void => {
@@ -101,13 +114,21 @@ export default function App() {
           hold={hold}
           muted={muted}
           tSpin={tSpin}
+          mode={mode}
+          time={time}
           onHold={() => send('hold')}
           onPause={() => send('pause')}
           onToggleMute={() => send('toggleMute')}
         />
       )}
       {phase === 'menu' && (
-        <MenuOverlay onPlay={() => send('start')} crtEnabled={crtEnabled} onToggleCrt={toggleCrt} />
+        <MenuOverlay
+          onPlay={() => send('start')}
+          mode={mode}
+          onSelectMode={selectMode}
+          crtEnabled={crtEnabled}
+          onToggleCrt={toggleCrt}
+        />
       )}
       {phase === 'paused' && (
         <PauseOverlay

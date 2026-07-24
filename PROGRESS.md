@@ -4,8 +4,34 @@
 
 **Где мы**: Фазы 7, 7b, **8 ЗАКРЫТЫ** (CP1-CP3 + 3 задачи приёмки + 2 задачи
 раскладки: колодец edge-to-edge `6370e43`, подсказки по устройству `94d94ee`).
-**ФАЗА 9 (режимы + мета-петля): CP1 (core) закоммичен `98a06a4`; CP2 (records +
-статистика, вне core) РЕАЛИЗОВАН, ЖДЁТ КОММИТА.**
+**ФАЗА 9 (режимы + мета-петля): CP1 `98a06a4`, CP2 `ad37298` закоммичены;
+CP3 (выбор режима + HUD по режиму) РЕАЛИЗОВАН, ЖДЁТ КОММИТА.**
+
+**Фаза 9 CP3 — выбор режима + HUD по режиму** ✅ (working tree: `game/bridge.ts`,
+`render/app.ts`, `App.tsx`, `ui/MenuOverlay.tsx`, `ui/Hud.tsx`, `index.css` —
+**core не тронут**). **495 тест**, lint, build, детерминизм 6/6.
+- **Bridge**: команда `setMode: GameMode` (меню → оркестратор хранит `selectedMode`);
+  событие `timeChanged: number` (тики; Sprint elapsed / Ultra remaining).
+- **Меню**: таб-селектор Marathon/Sprint/Ultra (`role=radiogroup`, подсветка
+  активного, blur после клика → Enter стартует). App держит mode + шлёт setMode;
+  `createGame(seed, selectedMode)`. **Рестарт сохраняет режим** (оркестратор
+  использует `selectedMode`), quit→меню даёт сменить. Подтверждено: restart Sprint
+  остаётся Sprint.
+- **Таймер из tickCount, эмит ≤10Hz** (правило 4): `emitTimeIfChanged` шлёт только
+  при смене отображаемой десятой (`floor(displayTicks/6)`). Замер: **11 различных
+  значений/с** (не 60fps). **Пауза морозит** (tickCount стоит → tick 81→81,
+  «0:01.3» неизменно).
+- **HUD по режиму**: Marathon score/level/lines; Sprint **Time↑ + Lines `X/40`**
+  (без score); Ultra **Left↓ (обратный отсчёт) + Score** (без lines). Формат
+  `MM:SS.d` из `stats.formatTime`. Подтверждено в браузере: Sprint «0:00.8»/«0/40»,
+  Ultra «1:59.5»/score.
+- **Завершение в браузере**: Sprint на 40 линиях → gameover; **Ultra ровно на
+  7200 тиках** → gameover.
+- **Раскладка (макс. контент, 340px)**: HUD на peek-полосе, статы 2×2. Ultra
+  сначала наезжал (−3.7px: Time+7-значный score = обе колонки), **починено**
+  переупорядочением ячеек (Time над Score в одной колонке, как Marathon
+  Score/Lines) → зазор +10.4; marathon +10.4, sprint +33 — без перекрытий,
+  все в пределах вьюпорта с combo. FPS (портрет, шторм) 8.3мс, 0 длинных. Консоль 0.
 
 **Фаза 9 CP2 — records + деривация статистики (вне core)** ✅ TDD (working tree:
 `game/records.ts`+`records.test.ts`, `game/stats.ts`+`stats.test.ts` — все новые;

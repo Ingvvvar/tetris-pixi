@@ -1,4 +1,5 @@
 import { useMemo } from 'react'
+import { GAME_MODES, type GameMode } from '../game/core/modes'
 import { isMobileDevice } from '../game/settings'
 import { CrtToggle } from './CrtToggle'
 import { FullscreenToggle } from './FullscreenToggle'
@@ -6,8 +7,17 @@ import { GestureHints } from './GestureHints'
 
 interface MenuOverlayProps {
   onPlay: () => void
+  mode: GameMode
+  onSelectMode: (mode: GameMode) => void
   crtEnabled: boolean
   onToggleCrt: () => void
+}
+
+/** Mode label + one-line goal, shown on the menu selector (phase 9). */
+const MODE_INFO: Record<GameMode, { name: string; goal: string }> = {
+  marathon: { name: 'Marathon', goal: 'Endless' },
+  sprint: { name: 'Sprint', goal: '40 lines' },
+  ultra: { name: 'Ultra', goal: '2 minutes' },
 }
 
 /**
@@ -18,7 +28,7 @@ interface MenuOverlayProps {
  * The title/hero, the animated gesture onboarding and the attract background
  * (rendered behind this overlay) are the phase-8 CP3 "first 10 seconds".
  */
-export function MenuOverlay({ onPlay, crtEnabled, onToggleCrt }: MenuOverlayProps) {
+export function MenuOverlay({ onPlay, mode, onSelectMode, crtEnabled, onToggleCrt }: MenuOverlayProps) {
   // Show the control scheme that matches the INPUT, by pointer type (not screen
   // width): coarse-pointer (touch) devices get the animated gesture onboarding
   // — where swipe-up=hold now lives — desktops get the keyboard reference. Read
@@ -29,6 +39,27 @@ export function MenuOverlay({ onPlay, crtEnabled, onToggleCrt }: MenuOverlayProp
       <h1 className="game-title" data-text="TETRIS">
         TETRIS
       </h1>
+      <div className="mode-select" role="radiogroup" aria-label="Game mode">
+        {GAME_MODES.map((m) => (
+          <button
+            key={m}
+            type="button"
+            role="radio"
+            aria-checked={mode === m}
+            className={`mode-option${mode === m ? ' mode-option--active' : ''}`}
+            data-testid={`mode-${m}`}
+            onClick={(e) => {
+              // Drop focus so a following Enter/Space starts the game (window
+              // handler) instead of re-selecting this button (project convention).
+              e.currentTarget.blur()
+              onSelectMode(m)
+            }}
+          >
+            <span className="mode-name">{MODE_INFO[m].name}</span>
+            <span className="mode-goal">{MODE_INFO[m].goal}</span>
+          </button>
+        ))}
+      </div>
       <button type="button" className="btn btn-primary btn-play" data-testid="play-button" onClick={onPlay}>
         Play
       </button>

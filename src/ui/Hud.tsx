@@ -1,4 +1,8 @@
+import type { ReactNode } from 'react'
+import { SPRINT_TARGET_LINES } from '../game/core/constants'
+import type { GameMode } from '../game/core/modes'
 import type { PieceId } from '../game/core/pieces'
+import { formatTime } from '../game/stats'
 import { PiecePreview } from './PiecePreview'
 
 export interface HudStats {
@@ -26,12 +30,61 @@ interface HudProps {
   hold: HudHold
   muted: boolean
   tSpin: TSpinBanner | null
+  /** Active mode (phase 9): picks which metrics the stat block shows. */
+  mode: GameMode
+  /** Mode timer in TICKS (Sprint elapsed / Ultra remaining); formatted here. */
+  time: number
   onHold: () => void
   onPause: () => void
   onToggleMute: () => void
 }
 
 const LINE_NAMES = ['', 'Single', 'Double', 'Triple']
+
+/**
+ * The metric cells for the mode (phase 9): Marathon shows Score/Level/Lines;
+ * Sprint leads with the elapsed Time + Lines progress (X/40); Ultra leads with
+ * the remaining Time + Score. The 2×2 compact portrait overlay holds up to four
+ * cells (a combo cell is appended below), so each set stays ≤ 3 here.
+ */
+function modeStatCells(mode: GameMode, stats: HudStats, time: number): ReactNode[] {
+  const score = (
+    <div className="stat" key="score">
+      <dt>Score</dt>
+      <dd data-testid="hud-score">{stats.score}</dd>
+    </div>
+  )
+  const level = (
+    <div className="stat" key="level">
+      <dt>Level</dt>
+      <dd data-testid="hud-level">{stats.level}</dd>
+    </div>
+  )
+  const lines = (label: string) => (
+    <div className="stat" key="lines">
+      <dt>Lines</dt>
+      <dd data-testid="hud-lines">{label}</dd>
+    </div>
+  )
+  const timeCell = (label: string) => (
+    <div className="stat stat-time" key="time">
+      <dt>{label}</dt>
+      <dd data-testid="hud-time">{formatTime(time)}</dd>
+    </div>
+  )
+  // Cell order feeds the 2×2 grid row-by-row (r1c1, r1c2, r2c1, r2c2 + combo).
+  // Keep the two WIDEST metrics in the SAME column so the block stays narrow
+  // enough for the 340px overlay: Ultra stacks Time over Score (both left),
+  // Level/combo on the right — mirroring Marathon's Score-over-Lines layout.
+  switch (mode) {
+    case 'sprint':
+      return [timeCell('Time'), lines(`${stats.lines}/${SPRINT_TARGET_LINES}`), level]
+    case 'ultra':
+      return [timeCell('Left'), level, score]
+    default:
+      return [score, level, lines(String(stats.lines))]
+  }
+}
 
 /** "T-Spin Double", "T-Spin Mini", … from the banner payload. */
 function tSpinLabel({ variant, lines }: TSpinBanner): string {
@@ -46,7 +99,7 @@ function tSpinLabel({ variant, lines }: TSpinBanner): string {
  * canvas by CSS `order`. Data arrives only via bridge events (rare/throttled);
  * nothing here polls the game.
  */
-export function Hud({ stats, queue, hold, muted, tSpin, onHold, onPause, onToggleMute }: HudProps) {
+export function Hud({ stats, queue, hold, muted, tSpin, mode, time, onHold, onPause, onToggleMute }: HudProps) {
   return (
     <>
       {tSpin !== null && (
@@ -71,20 +124,9 @@ export function Hud({ stats, queue, hold, muted, tSpin, onHold, onPause, onToggl
           )}
         </button>
         <dl className="hud-stats">
-          <div className="stat">
-            <dt>Score</dt>
-            <dd data-testid="hud-score">{stats.score}</dd>
-          </div>
-          <div className="stat">
-            <dt>Level</dt>
-            <dd data-testid="hud-level">{stats.level}</dd>
-          </div>
-          <div className="stat">
-            <dt>Lines</dt>
-            <dd data-testid="hud-lines">{stats.lines}</dd>
-          </div>
+          {modeStatCells(mode, stats, time)}
           {stats.combo >= 1 && (
-            <div className="stat stat-combo">
+            <div className="stat stat-combo" key="combo">
               <dt className="hud-combo-label">Combo</dt>
               <dd className="hud-combo" data-testid="hud-combo">
                 ×{stats.combo}

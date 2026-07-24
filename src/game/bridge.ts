@@ -3,6 +3,7 @@
 // Never push per-frame state (positions, ticks) through here.
 
 import type { GamePhase } from './core/machine'
+import type { GameMode } from './core/modes'
 import type { PieceId } from './core/pieces'
 
 export type Listener<T> = (payload: T) => void;
@@ -60,6 +61,13 @@ export interface GameEvents extends Record<string, unknown> {
   muteChanged: boolean
   /** Transient T-spin banner (phase 7b): the HUD shows it briefly, then clears. */
   tSpin: { variant: 'mini' | 'full'; lines: number }
+  /**
+   * Mode timer display value in TICKS (phase 9): Sprint = elapsed, Ultra =
+   * remaining. Emitted by the orchestrator ONLY when the displayed tenth of a
+   * second changes (≤10 Hz, never per-frame — CLAUDE.md rule 4); the HUD
+   * formats it. Not emitted for Marathon (no timer).
+   */
+  timeChanged: number
 }
 
 /**
@@ -79,6 +87,8 @@ export type UiAction =
 
 export interface UiCommands extends Record<string, unknown> {
   uiAction: UiAction
+  /** Menu mode selection (phase 9): the orchestrator stores it; start/restart use it. */
+  setMode: GameMode
 }
 
 export const commandBridge: Emitter<UiCommands> = createEmitter<UiCommands>()

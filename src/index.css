@@ -258,6 +258,61 @@ body {
   color: var(--neon);
 }
 
+/* --- Mode selector (phase 9): Marathon / Sprint / Ultra tabs on the menu. --- */
+.mode-select {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+.mode-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  min-width: 88px;
+  padding: 8px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  color: #9fb4e8;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, background 0.15s;
+}
+
+.mode-option:hover {
+  border-color: var(--neon);
+  color: var(--neon);
+}
+
+.mode-option--active {
+  border-color: var(--neon);
+  color: #0a0a12;
+  background: var(--neon);
+  box-shadow: 0 0 16px rgba(102, 230, 255, 0.35);
+}
+
+.mode-name {
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+
+.mode-goal {
+  font-size: 10px;
+  opacity: 0.8;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+/* The mode timer (Sprint/Ultra) reads as a primary metric — brighter neon. */
+.stat-time dd {
+  color: var(--neon);
+  text-shadow: 0 0 12px rgba(102, 230, 255, 0.55);
+  font-variant-numeric: tabular-nums;
+}
+
 /* --- CRT effect (phase 8 CP1): a full-screen overlay UNDER the HUD/overlays.
    pointer-events:none so it never affects touch hit-testing; the HUD panels and
    React overlays sit above it (z-index) so their text stays crisp. --- */
