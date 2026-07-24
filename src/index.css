@@ -281,14 +281,20 @@ body {
   transition: border-color 0.15s, color 0.15s, background 0.15s;
 }
 
-.mode-option:hover {
+/* Hover only lifts an INACTIVE tab. Scoped away from the active one: bare
+   `.mode-option:hover` (0,2,0) outranks `.mode-option--active` (0,1,0), so on
+   touch (where a tap leaves the tab hover-stuck) it would repaint the active
+   tab's text neon-cyan — light text drowning in the cyan fill. */
+.mode-option:not(.mode-option--active):hover {
   border-color: var(--neon);
   color: var(--neon);
 }
 
+/* Active tab: dark text on the cyan fill (same high-contrast pattern as the
+   Play button), so the name AND the goal subtitle stay legible. */
 .mode-option--active {
   border-color: var(--neon);
-  color: #0a0a12;
+  color: #08131c;
   background: var(--neon);
   box-shadow: 0 0 16px rgba(102, 230, 255, 0.35);
 }
@@ -304,6 +310,12 @@ body {
   opacity: 0.8;
   letter-spacing: 0.08em;
   text-transform: uppercase;
+}
+
+/* The subtitle is dark-on-cyan on the active tab — keep it near-opaque so
+   "40 LINES" / "2 MINUTES" stays crisp (0.8 would wash a dark tone over cyan). */
+.mode-option--active .mode-goal {
+  opacity: 0.92;
 }
 
 /* The mode timer (Sprint/Ultra) reads as a primary metric — brighter neon. */
