@@ -23,6 +23,7 @@ import { createCrtFilter } from './crt'
 import { fallOffsetRows } from './interp'
 import { gravityUnitsPerTick } from '../core/gravity'
 import { remainingTicks, type GameMode } from '../core/modes'
+import { submitRun, type RunResult } from '../records'
 import { isMobileDevice, loadCrtEnabled, prefersReducedMotion, resolveCrt } from '../settings'
 import {
   createGame,
@@ -43,7 +44,7 @@ import {
   type PhaseAction,
 } from '../core/machine'
 import { advanceFrame } from '../core/loop'
-import { commandBridge, gameBridge, type UiAction } from '../bridge'
+import { commandBridge, gameBridge, type GameEnded, type UiAction } from '../bridge'
 import { createGameAudio } from '../audio/sfx'
 import type { AudioCounters } from '../audio/engine'
 import { createInput, type SystemAction } from '../input'
@@ -613,6 +614,38 @@ export async function createGameApp(
     }
   }
 
+  /**
+   * Game end (phase 9 CP4): build the run result from the FINAL state, submit it
+   * to the record store (Sprint DNF is filtered out inside submitRun) and push
+   * the whole payload to the Game Over screen. Then the audio: a fresh record
+   * gets the fanfare; a mode success without a record gets a finish cue; a
+   * top-out already played its sad jingle via onTickEvents. Fires once per end.
+   */
+  const handleGameOver = (game: GameState, reason: GameEnded['reason']): void => {
+    const result: RunResult = {
+      score: game.score,
+      lines: game.lines,
+      level: game.level,
+      timeTicks: game.tickCount,
+      completed: reason === 'complete' || reason === 'timeUp',
+    }
+    const record = submitRun(game.mode, result)
+    gameBridge.emit('gameEnded', {
+      mode: game.mode,
+      reason,
+      result,
+      extra: {
+        piecesPlaced: game.piecesPlaced,
+        tetrisCount: game.tetrisCount,
+        tspinCount: game.tspinCount,
+        maxCombo: game.maxCombo,
+      },
+      record,
+    })
+    if (record.isNew) audio.playRecord()
+    else if (result.completed) audio.playFinish()
+  }
+
   /** Per-frame active-piece render modifiers: interp offset, anim alpha, hit-pause. */
   const computeActiveRender = (game: GameState): ActivePieceRender => {
     if (!game.active) return { yOffsetPx: 0, alpha: 1, draw: true }
@@ -657,6 +690,8 @@ export async function createGameApp(
           else if (event.type === 'pieceSpawned') startActiveAnim(0, SPAWN_ANIM_MS)
           else if (event.type === 'pieceRotated') startActiveAnim(ROTATE_ANIM_FROM, ROTATE_ANIM_MS)
           else if (event.type === 'hardDropped' && !reduceMotion) hitPauseMs = HIT_PAUSE_MS
+          // Phase 9 CP4: record the run + push the Game Over payload.
+          else if (event.type === 'gameOver') handleGameOver(session, event.reason)
         }
       }
     }

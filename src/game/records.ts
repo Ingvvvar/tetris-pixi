@@ -7,6 +7,7 @@
 // the recorded and compared value (the phase-4 gravity-curve discipline).
 
 import type { GameMode } from './core/modes'
+import { formatTime } from './stats'
 
 /** A completed run's stored/compared result. `timeTicks` is the final tickCount. */
 export interface RunResult {
@@ -79,6 +80,11 @@ export function saveRecord(mode: GameMode, result: RunResult): void {
  * null if there is none, e.g. a Sprint DNF with no prior record) and whether it
  * set a new record (drives the CP4 celebration).
  */
+/** The mode's headline metric, formatted for display: Sprint = time, else score. */
+export function formatRecordValue(mode: GameMode, record: RunResult): string {
+  return mode === 'sprint' ? formatTime(record.timeTicks) : String(record.score)
+}
+
 export function submitRun(mode: GameMode, candidate: RunResult): { best: RunResult | null; isNew: boolean } {
   const prev = loadRecord(mode)
   const isNew = isBetter(mode, candidate, prev)

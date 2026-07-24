@@ -32,6 +32,7 @@ export type SfxName =
   | 'combo'
   | 'whoosh'
   | 'menuAmbient'
+  | 'record'
 
 function osc(ctx: AudioContext, type: OscillatorType, freq: number): OscillatorNode {
   const node = ctx.createOscillator()
@@ -359,6 +360,61 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
     },
   },
 
+  // New-record fanfare (phase 9): a triumphant rising C-major run (C5→E6) with a
+  // detuned-saw shimmer and a high sparkle, held bright on the top note with a
+  // long tail — the loudest/most celebratory of the C-major family, distinct
+  // from the fast Tetris arpeggio. Jingle class (bypasses the fx limiter). All
+  // oscillators are returned in `sources`; the two gain nodes are throwaway, so
+  // the leak instrumentation stays balanced (created === disposed).
+  record: {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const seq = [523.3, 659.3, 784.0, 1046.5, 1318.5] // C5 E5 G5 C6 E6
+      const nd = 0.09
+      const total = seq.length * nd
+      const lead = osc(ctx, 'triangle', seq[0])
+      lead.connect(out)
+      const shimmer = osc(ctx, 'sawtooth', seq[0])
+      shimmer.detune.value = 10
+      const shimmerGain = ctx.createGain()
+      shimmerGain.gain.value = 0.28
+      shimmer.connect(shimmerGain)
+      shimmerGain.connect(out)
+      seq.forEach((f, i) => {
+        const nt = t + i * nd
+        lead.frequency.setValueAtTime(f, nt)
+        shimmer.frequency.setValueAtTime(f, nt)
+        if (i === 0) {
+          out.gain.setValueAtTime(0.0001, nt)
+          out.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
+        } else {
+          out.gain.linearRampToValueAtTime(0.32, nt)
+          out.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
+        }
+      })
+      // Hold the top note bright, then a long triumphant fade.
+      lead.frequency.setValueAtTime(1318.5, t + total)
+      shimmer.frequency.setValueAtTime(1318.5, t + total)
+      out.gain.setValueAtTime(0.5, t + total + 0.22)
+      out.gain.exponentialRampToValueAtTime(0.001, t + total + 0.6)
+      // A high sparkle over the sustained top. Pin the gain to silence at t
+      // FIRST: a GainNode's gain defaults to 1.0 and holds it until the first
+      // scheduled event, so without this the G6 would blare at full gain across
+      // the whole arpeggio instead of only over the sustained top (same fix the
+      // tetris 'shine' voice already has).
+      const spark = osc(ctx, 'triangle', 1568.0) // G6
+      const sparkGain = ctx.createGain()
+      sparkGain.gain.setValueAtTime(0.0001, t)
+      sparkGain.gain.setValueAtTime(0.0001, t + total)
+      sparkGain.gain.linearRampToValueAtTime(0.18, t + total + 0.05)
+      sparkGain.gain.exponentialRampToValueAtTime(0.001, t + total + 0.5)
+      spark.connect(sparkGain)
+      sparkGain.connect(out)
+      return { sources: [lead, shimmer, spark], stopAt: t + total + 0.65 }
+    },
+  },
+
   // Menu ambient: a calm C-major synth pad (root + fifth + octave) with a slow
   // swell and a gentle detune drift — an 80s "attract" bed. The orchestrator
   // RE-TRIGGERS it on a timer while in the menu, but only after unlock: each
@@ -444,7 +500,10 @@ export function sfxForTickEvents(events: readonly TickEvent[]): SfxName[] {
         out.push('combo')
         break
       case 'gameOver':
-        out.push('gameOver')
+        // Phase 9: the sad descending minor is for a TOP-OUT only. A mode
+        // success (Sprint 40 / Ultra time-up) gets a finish/record cue from the
+        // orchestrator instead — the "you lost" jingle would feel wrong on a win.
+        if (event.reason === 'blockOut' || event.reason === 'lockOut') out.push('gameOver')
         break
       case 'pieceSpawned':
       case 'statusChanged':
@@ -478,6 +537,10 @@ export interface GameAudio {
   onAction(action: AudioAction): void
   /** Fire one menu-ambient pad instance (orchestrator re-triggers on a timer). */
   playAmbient(): void
+  /** New-record fanfare (phase 9), played on a fresh personal best. */
+  playRecord(): void
+  /** A bright "finish" cue for a mode success without a new record (reuses levelUp). */
+  playFinish(): void
   toggleMuted(): boolean
   isMuted(): boolean
   destroy(): void
@@ -507,6 +570,8 @@ export function createGameAudio(engine: AudioEngine = createAudioEngine()): Game
       engine.play(name, SFX[name])
     },
     playAmbient: () => engine.play('menuAmbient', SFX.menuAmbient),
+    playRecord: () => engine.play('record', SFX.record),
+    playFinish: () => engine.play('levelUp', SFX.levelUp), // reuse: a bright arrival
     toggleMuted: () => {
       const next = !engine.isMuted()
       engine.setMuted(next)

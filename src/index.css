@@ -434,26 +434,79 @@ body {
   color: #5b6890;
 }
 
+/* Phase 9: two stat pairs per row (label value · label value) — 8 stats stay
+   compact enough for the Game Over screen on a phone. */
 .final-stats {
   display: grid;
-  grid-template-columns: auto auto;
-  gap: 4px 18px;
+  grid-template-columns: auto auto auto auto;
+  gap: 5px 14px;
   text-align: left;
 }
 
 .final-stats dt {
-  font-size: 12px;
-  letter-spacing: 0.18em;
+  font-size: 11px;
+  letter-spacing: 0.16em;
   text-transform: uppercase;
   color: #7f8db3;
   align-self: center;
 }
 
 .final-stats dd {
-  font-size: 22px;
+  font-size: 18px;
   font-variant-numeric: tabular-nums;
   color: #e8f4ff;
   text-align: right;
+}
+
+/* NEW RECORD banner (phase 9 CP4): a gold, glowing, pulsing event marker. */
+.new-record {
+  padding: 6px 22px;
+  border-radius: 999px;
+  font-size: clamp(16px, 4vw, 24px);
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: #1a1206;
+  background: linear-gradient(180deg, #ffe89a, #ffcf3a);
+  box-shadow: 0 0 28px rgba(255, 207, 58, 0.65), 0 0 8px rgba(255, 255, 255, 0.5) inset;
+  animation: record-pop 1.6s ease-out infinite;
+}
+
+@keyframes record-pop {
+  0%, 100% { transform: scale(1); box-shadow: 0 0 24px rgba(255, 207, 58, 0.5), 0 0 8px rgba(255, 255, 255, 0.5) inset; }
+  50% { transform: scale(1.05); box-shadow: 0 0 40px rgba(255, 207, 58, 0.85), 0 0 8px rgba(255, 255, 255, 0.6) inset; }
+}
+
+.record-line {
+  font-size: 13px;
+  color: #9fb4e8;
+  letter-spacing: 0.04em;
+}
+.record-line b {
+  color: var(--neon);
+}
+
+/* Selected mode's personal best on the menu (phase 9 CP4). */
+.menu-record {
+  font-size: 13px;
+  color: #7f8db3;
+  letter-spacing: 0.04em;
+  margin-top: -4px;
+}
+.menu-record b {
+  color: var(--neon);
+}
+
+.gameover-actions {
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  justify-content: center;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .new-record {
+    animation: none;
+  }
 }
 
 /* --- Buttons --- */

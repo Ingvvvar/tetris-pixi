@@ -28,6 +28,15 @@ describe('sfxForTickEvents (phase 7 CP2 policy)', () => {
     expect(sfxForTickEvents([{ type: 'gameOver', reason: 'lockOut' }])).toEqual(['gameOver'])
   })
 
+  it('the sad gameOver jingle plays ONLY on a top-out, never on a mode success (phase 9)', () => {
+    // Fail endings keep the descending minor…
+    expect(sfxForTickEvents([{ type: 'gameOver', reason: 'blockOut' }])).toEqual(['gameOver'])
+    expect(sfxForTickEvents([{ type: 'gameOver', reason: 'lockOut' }])).toEqual(['gameOver'])
+    // …a Sprint/Ultra success does NOT (the orchestrator plays a finish/record cue).
+    expect(sfxForTickEvents([{ type: 'gameOver', reason: 'complete' }])).toEqual([])
+    expect(sfxForTickEvents([{ type: 'gameOver', reason: 'timeUp' }])).toEqual([])
+  })
+
   it('a plain lock clicks; a hard drop SUPPRESSES the lock click in the same batch', () => {
     expect(sfxForTickEvents([locked()])).toEqual(['lock'])
     expect(sfxForTickEvents([{ type: 'hardDropped', rows: 12 }, locked()])).toEqual(['hardDrop'])
@@ -96,6 +105,10 @@ describe('sfxForTickEvents — T-spin & combo (phase 7b CP3)', () => {
   it('tspin and combo are jingle-class (reward voices bypass the fx limiter)', () => {
     expect(SFX.tspin.class).toBe('jingle')
     expect(SFX.combo.class).toBe('jingle')
+  })
+
+  it('the new-record fanfare is a jingle-class voice (phase 9)', () => {
+    expect(SFX.record.class).toBe('jingle')
   })
 })
 

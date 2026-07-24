@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  formatRecordValue,
   isBetter,
   loadRecord,
   parseRecord,
@@ -60,6 +61,17 @@ describe('isBetter — record comparison by mode', () => {
     expect(isBetter('marathon', result({ score: 500, completed: false }), result({ score: 400 }))).toBe(
       true,
     )
+  })
+})
+
+describe('formatRecordValue — the headline metric per mode', () => {
+  it('sprint shows the time as MM:SS.d', () => {
+    expect(formatRecordValue('sprint', result({ timeTicks: 3594 }))).toBe('0:59.9')
+    expect(formatRecordValue('sprint', result({ timeTicks: 35994 }))).toBe('9:59.9')
+  })
+  it('marathon/ultra show the score', () => {
+    expect(formatRecordValue('marathon', result({ score: 12345 }))).toBe('12345')
+    expect(formatRecordValue('ultra', result({ score: 9999 }))).toBe('9999')
   })
 })
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { commandBridge, gameBridge, type UiAction } from './game/bridge'
+import { commandBridge, gameBridge, type GameEnded, type UiAction } from './game/bridge'
 import type { GamePhase } from './game/core/machine'
 import type { GameMode } from './game/core/modes'
 import type { PieceId } from './game/core/pieces'
@@ -39,6 +39,8 @@ export default function App() {
   // display value in ticks (Sprint elapsed / Ultra remaining), pushed ≤10 Hz.
   const [mode, setMode] = useState<GameMode>('marathon')
   const [time, setTime] = useState(0)
+  // Final stats + record for the Game Over screen (phase 9 CP4).
+  const [ended, setEnded] = useState<GameEnded | null>(null)
   // Device class and motion preference are read once (they don't change mid-play);
   // the config re-resolves only when the user toggles CRT. reducedMotion also
   // gates the attract-background animation (phase 8 CP3): under it the falling
@@ -65,6 +67,7 @@ export default function App() {
       gameBridge.on('muteChanged', setMuted),
       gameBridge.on('tSpin', setTSpin),
       gameBridge.on('timeChanged', setTime),
+      gameBridge.on('gameEnded', setEnded),
     ]
     return () => {
       for (const off of offs) off()
@@ -138,8 +141,8 @@ export default function App() {
           onToggleCrt={toggleCrt}
         />
       )}
-      {phase === 'gameover' && (
-        <GameOverOverlay stats={stats} onRestart={() => send('restart')} onMenu={() => send('quitToMenu')} />
+      {phase === 'gameover' && ended !== null && (
+        <GameOverOverlay ended={ended} onRestart={() => send('restart')} onMenu={() => send('quitToMenu')} />
       )}
     </div>
   )

@@ -5,6 +5,16 @@
 import type { GamePhase } from './core/machine'
 import type { GameMode } from './core/modes'
 import type { PieceId } from './core/pieces'
+import type { RunResult } from './records'
+
+/** Payload for the end-of-game screen (phase 9 CP4): final stats + record. */
+export interface GameEnded {
+  mode: GameMode
+  reason: 'blockOut' | 'lockOut' | 'complete' | 'timeUp'
+  result: RunResult
+  extra: { piecesPlaced: number; tetrisCount: number; tspinCount: number; maxCombo: number }
+  record: { best: RunResult | null; isNew: boolean }
+}
 
 export type Listener<T> = (payload: T) => void;
 
@@ -68,6 +78,8 @@ export interface GameEvents extends Record<string, unknown> {
    * formats it. Not emitted for Marathon (no timer).
    */
   timeChanged: number
+  /** Fired once when a game ends (phase 9 CP4): the Game Over screen reads it. */
+  gameEnded: GameEnded
 }
 
 /**

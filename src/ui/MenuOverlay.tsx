@@ -1,5 +1,6 @@
 import { useMemo } from 'react'
 import { GAME_MODES, type GameMode } from '../game/core/modes'
+import { formatRecordValue, loadRecord } from '../game/records'
 import { isMobileDevice } from '../game/settings'
 import { CrtToggle } from './CrtToggle'
 import { FullscreenToggle } from './FullscreenToggle'
@@ -34,6 +35,10 @@ export function MenuOverlay({ onPlay, mode, onSelectMode, crtEnabled, onToggleCr
   // — where swipe-up=hold now lives — desktops get the keyboard reference. Read
   // once; the primary pointer doesn't change mid-session (phase-8 task B).
   const touch = useMemo(() => isMobileDevice(), [])
+  // The selected mode's personal best — so it's clear what there is to beat.
+  // Re-read on each render (records only change on game over, which leaves the
+  // menu, so a fresh read on the next menu mount reflects a just-set record).
+  const best = loadRecord(mode)
   return (
     <div className="overlay menu-overlay" data-testid="menu-overlay">
       <h1 className="game-title" data-text="TETRIS">
@@ -60,6 +65,15 @@ export function MenuOverlay({ onPlay, mode, onSelectMode, crtEnabled, onToggleCr
           </button>
         ))}
       </div>
+      <p className="menu-record" data-testid="menu-record">
+        {best ? (
+          <>
+            Best {mode === 'sprint' ? 'time' : 'score'}: <b>{formatRecordValue(mode, best)}</b>
+          </>
+        ) : (
+          'No record yet'
+        )}
+      </p>
       <button type="button" className="btn btn-primary btn-play" data-testid="play-button" onClick={onPlay}>
         Play
       </button>
