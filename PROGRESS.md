@@ -4,12 +4,29 @@
 
 **Где мы**: Фазы 7, 7b, **8 ЗАКРЫТЫ** (CP1-CP3 + 3 задачи приёмки + 2 задачи
 раскладки: колодец edge-to-edge `6370e43`, подсказки по устройству `94d94ee`).
-**ФАЗА 9 (режимы + мета-петля) НАЧАТА — CP1 (core) РЕАЛИЗОВАН, ЖДЁТ КОММИТА.**
+**ФАЗА 9 (режимы + мета-петля): CP1 (core) закоммичен `98a06a4`; CP2 (records +
+статистика, вне core) РЕАЛИЗОВАН, ЖДЁТ КОММИТА.**
 
-**Фаза 9 CP1 — core: режимы + завершение + таймер + счётчики** ✅ реализован,
-TDD (working tree: `core/modes.ts`+`modes.test.ts` (новые), правки
-`core/gameState.ts`, `core/constants.ts`, пины `gameState.test.ts`). **465 тест**
-(+19), lint, build, **детерминизм Фазы 3 зелёный** (новые поля едут через
+**Фаза 9 CP2 — records + деривация статистики (вне core)** ✅ TDD (working tree:
+`game/records.ts`+`records.test.ts`, `game/stats.ts`+`stats.test.ts` — все новые;
+core не тронут). **495 тест** (+30), lint, build, детерминизм зелёный.
+- `records.ts`: `isBetter(mode, cand, prev)` — marathon/ultra БОЛЬШЕ score, sprint
+  МЕНЬШЕ `timeTicks` (целочисленно); **Sprint DNF (`completed=false`) НИКОГДА не
+  рекорд** (пин, даже с меньшими тиками). `parseRecord(raw)` — чистый, деградирует
+  до null (null/пусто/битый JSON/чужая форма/не-finite — не бросает).
+  `loadRecord/saveRecord` — тонкая localStorage-обёртка (ключ `tetris-record-<mode>`,
+  как mute/CRT, browser-verify). `submitRun` — грузит prev, пишет если лучше.
+  **Рекорды в ТИКАХ** (целое) → две равные партии bit-identical (пин).
+- `stats.ts`: `pps(pieces, ticks)` = pieces/(ticks/60), **guard на ≤0 время → 0**;
+  `formatTime(ticks)` = `MM:SS.d`, **целочисленная математика** (6 тиков = 0.1с,
+  без float TICK_MS). Границы запинены: 59.9с=3594тик→`0:59.9`, 3599→`0:59.9`
+  (не округляет вверх), 60.0с=3600→`1:00.0`, 9:59.9=35994→`9:59.9`.
+- Storage-обёртку по конвенции проекта (как settings.ts) юнит-тестил через
+  stub `localStorage` (vi.stubGlobal) — save/load round-trip, побитие/не-побитие,
+  DNF, битый storage → «рекорда нет».
+
+**Фаза 9 CP1 — core: режимы + завершение + таймер + счётчики** ✅ (закоммичен
+`98a06a4`), TDD. **Детерминизм Фазы 3 зелёный** (новые поля едут через
 structuredClone, deep-equal их покрывает + анти-вакуити `piecesPlaced>0`).
 - `GameMode = marathon|sprint|ultra` + `GameState.mode`; `createGame(seed, mode)`.
   Счётчики (в core, детерминированы): `piecesPlaced`, `tetrisCount`, `tspinCount`,
