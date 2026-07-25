@@ -162,6 +162,164 @@ export function comboVoice(count: number): VoiceSpec {
   return blip('jingle', 'triangle', freq, freq * 1.5, 0.09, 0.34)
 }
 
+/**
+ * One tier of the line-clear reward ladder (see the table above `clear1` in the
+ * SFX map). Every field is a gradation AXIS — a bigger clear is not just higher,
+ * it is longer, faster, louder, denser, brighter and ends differently.
+ */
+interface ClearTier {
+  /** Rising C-major line for the lead; each tier carries the SAME line further. */
+  seq: number[]
+  /** Seconds per step — the run ACCELERATES as the reward grows. */
+  noteDur: number
+  /** Lead peak. Layer levels below are relative to it (they ride one bus). */
+  gain: number
+  /** Octave-up triangle shimmer, tracks the line. */
+  octave: number
+  /** Sine an octave BELOW the lead — harmonic body (tiers 2+). */
+  body?: number
+  /** Detuned sawtooth doubling the lead — the brightness axis (tiers 3+). */
+  edge?: number
+  /** Detune (cents) per saw voice; two entries = a chorus (Tetris). */
+  edgeDetunes?: number[]
+  /** Sustain held on the final note before the run's release. */
+  hold: number
+  /** Release length of the run. */
+  tail: number
+  /** High sweep launched off the last note — the "shine" (tiers 3+). */
+  shine?: { from: number; to: number; sweep: number; level: number; rise: number; fall: number }
+  /** Sustained C-major resolve chord under the tail — Tetris only. */
+  chord?: { freqs: number[]; levels: number[]; level: number; hold: number; tail: number }
+  /** High bell ringing over the resolve — Tetris only. */
+  sparkle?: { freq: number; level: number; rise: number; fall: number }
+}
+
+/**
+ * Builds one clear tier. All tiers come out of THIS function, so they are
+ * literally one instrument: same triangle lead, same C-major line, same
+ * dip-then-reattack articulation, same `ATTACK_S` onset — only the axes in
+ * `ClearTier` differ.
+ *
+ * Graph: every layer that tracks the melody shares one `arpBus` (the stepped
+ * envelope); the shine / sparkle / resolve chord hang off `out` through their
+ * OWN gains, so the run's release cannot cut their tails short. Engine
+ * contract: every oscillator is returned in `sources` and the LONGEST-lived one
+ * is LAST (the resolve chord when present, otherwise the lead); the inner gain
+ * nodes are throwaway and are not counted by the leak instrumentation.
+ */
+function clearVoice(tier: ClearTier): VoiceSpec {
+  const { seq, noteDur, gain } = tier
+  return {
+    class: 'jingle',
+    build(ctx, out) {
+      const t = ctx.currentTime
+      const total = seq.length * noteDur
+      const land = t + total // the run's last note ends here; the tail lands on it
+      const sources: OscillatorNode[] = []
+      const late: OscillatorNode[] = [] // longest-lived, appended last
+
+      const arpBus = ctx.createGain()
+      arpBus.connect(out)
+      const lead = osc(ctx, 'triangle', seq[0])
+      lead.connect(arpBus)
+
+      // Layers that TRACK the line (ratio × the current note).
+      const tracking: Array<{ node: OscillatorNode; ratio: number }> = []
+      const addLayer = (node: OscillatorNode, level: number, ratio: number): void => {
+        const g = ctx.createGain()
+        g.gain.value = level
+        node.connect(g)
+        g.connect(arpBus)
+        tracking.push({ node, ratio })
+        sources.push(node)
+      }
+      addLayer(osc(ctx, 'triangle', seq[0] * 2), tier.octave, 2)
+      if (tier.body !== undefined) addLayer(osc(ctx, 'sine', seq[0] / 2), tier.body, 0.5)
+      if (tier.edge !== undefined) {
+        const detunes = tier.edgeDetunes ?? [9]
+        for (const cents of detunes) {
+          const saw = osc(ctx, 'sawtooth', seq[0])
+          saw.detune.value = cents
+          addLayer(saw, tier.edge / detunes.length, 1)
+        }
+      }
+
+      // Step the line; each note dips then re-attacks so the notes SPEAK
+      // instead of smearing into one glide (same articulation as `arp`).
+      seq.forEach((f, i) => {
+        const nt = t + i * noteDur
+        lead.frequency.setValueAtTime(f, nt)
+        for (const layer of tracking) layer.node.frequency.setValueAtTime(f * layer.ratio, nt)
+        if (i === 0) {
+          arpBus.gain.setValueAtTime(0.0001, nt)
+          arpBus.gain.linearRampToValueAtTime(gain, nt + ATTACK_S)
+        } else {
+          arpBus.gain.linearRampToValueAtTime(gain * 0.55, nt)
+          arpBus.gain.linearRampToValueAtTime(gain, nt + ATTACK_S)
+        }
+      })
+      arpBus.gain.setValueAtTime(gain, land + tier.hold)
+      let endAt = land + tier.hold + tier.tail
+      arpBus.gain.exponentialRampToValueAtTime(0.001, endAt)
+
+      /**
+       * A bright layer that starts AT the landing with its own envelope. The
+       * gain is pinned to silence at `t` first: a fresh GainNode sits at 1.0
+       * until its first scheduled event, so without the pin the layer would
+       * blare at full level across the whole run (the phase-9 `record` bug).
+       */
+      const overlay = (node: OscillatorNode, level: number, rise: number, fall: number): number => {
+        const g = ctx.createGain()
+        g.gain.setValueAtTime(0.0001, t)
+        g.gain.setValueAtTime(0.0001, land)
+        g.gain.linearRampToValueAtTime(level, land + rise)
+        g.gain.exponentialRampToValueAtTime(0.001, land + rise + fall)
+        node.connect(g)
+        g.connect(out)
+        sources.push(node)
+        return land + rise + fall
+      }
+
+      if (tier.shine) {
+        const s = tier.shine
+        const shine = osc(ctx, 'triangle', s.from)
+        shine.frequency.setValueAtTime(s.from, land)
+        shine.frequency.exponentialRampToValueAtTime(s.to, land + s.sweep)
+        endAt = Math.max(endAt, overlay(shine, s.level, s.rise, s.fall))
+      }
+      if (tier.sparkle) {
+        const sp = tier.sparkle
+        endAt = Math.max(endAt, overlay(osc(ctx, 'triangle', sp.freq), sp.level, sp.rise, sp.fall))
+      }
+      if (tier.chord) {
+        // The resolve: the run climbs away, then SETTLES onto a held C-major
+        // triad. No other tier ends on sustained harmony — this is what makes
+        // a Tetris read as an arrival rather than "clear3, but higher".
+        const c = tier.chord
+        const chordBus = ctx.createGain()
+        chordBus.gain.setValueAtTime(0.0001, t)
+        chordBus.gain.setValueAtTime(0.0001, Math.max(t, land - 0.01))
+        chordBus.gain.linearRampToValueAtTime(c.level, land + 0.03)
+        chordBus.gain.setValueAtTime(c.level, land + c.hold)
+        chordBus.gain.exponentialRampToValueAtTime(0.001, land + c.hold + c.tail)
+        chordBus.connect(out)
+        c.freqs.forEach((f, i) => {
+          const node = osc(ctx, i === 0 ? 'triangle' : 'sine', f)
+          const g = ctx.createGain()
+          g.gain.value = c.levels[i]
+          node.connect(g)
+          g.connect(chordBus)
+          late.push(node)
+        })
+        endAt = Math.max(endAt, land + c.hold + c.tail)
+      }
+
+      sources.push(lead, ...late)
+      return { sources, stopAt: endAt + 0.03 }
+    },
+  }
+}
+
 export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
   // --- fx: short, per-name throttled; kept quiet because they repeat ---
   move: blip('fx', 'triangle', 205, 172, 0.028, 0.14),
@@ -190,60 +348,85 @@ export const SFX: Readonly<Record<SfxName, VoiceSpec>> = {
     },
   },
 
-  // Line clears: rising major arpeggios; pitch, brightness and level grow with
-  // the count so more lines reads as a bigger reward.
-  clear1: arp('jingle', 'triangle', [392.0, 523.3], 0.075, 0.34), // G4 C5
-  clear2: arp('jingle', 'triangle', [523.3, 659.3, 784.0], 0.075, 0.4), // C5 E5 G5
-  clear3: arp('jingle', 'triangle', [659.3, 784.0, 1046.5], 0.075, 0.44), // E5 G5 C6
-
-  // Tetris: the signature — a full ascending C-major arpeggio with a detuned
-  // saw shimmer and a high "shine" sweep on top; brightest, loudest, longest.
-  tetris: {
-    class: 'jingle',
-    build(ctx, out) {
-      const t = ctx.currentTime
-      const seq = [523.3, 659.3, 784.0, 1046.5] // C5 E5 G5 C6
-      const nd = 0.085
-      const total = seq.length * nd
-      // lead + detuned-saw shimmer share a leadGain (the arp envelope); the
-      // shine has its OWN gain so the lead's release doesn't cut it short.
-      const leadGain = ctx.createGain()
-      leadGain.connect(out)
-      const lead = osc(ctx, 'triangle', seq[0])
-      lead.connect(leadGain)
-      const shimmer = osc(ctx, 'sawtooth', seq[0])
-      shimmer.detune.value = 8
-      const shimmerGain = ctx.createGain()
-      shimmerGain.gain.value = 0.35
-      shimmer.connect(shimmerGain)
-      shimmerGain.connect(leadGain)
-      seq.forEach((f, i) => {
-        const nt = t + i * nd
-        lead.frequency.setValueAtTime(f, nt)
-        shimmer.frequency.setValueAtTime(f, nt)
-        if (i === 0) {
-          leadGain.gain.setValueAtTime(0.0001, nt)
-          leadGain.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
-        } else {
-          leadGain.gain.linearRampToValueAtTime(0.28, nt)
-          leadGain.gain.linearRampToValueAtTime(0.5, nt + ATTACK_S)
-        }
-      })
-      leadGain.gain.setValueAtTime(0.5, t + total - nd * 0.3)
-      leadGain.gain.exponentialRampToValueAtTime(0.001, t + total + 0.22)
-      const shine = osc(ctx, 'triangle', 1046.5)
-      shine.frequency.setValueAtTime(1046.5, t + total)
-      shine.frequency.exponentialRampToValueAtTime(1568.0, t + total + 0.18)
-      const shineGain = ctx.createGain()
-      shineGain.gain.setValueAtTime(0.0001, t)
-      shineGain.gain.setValueAtTime(0.0001, t + total)
-      shineGain.gain.linearRampToValueAtTime(0.16, t + total + 0.03)
-      shineGain.gain.exponentialRampToValueAtTime(0.001, t + total + 0.24)
-      shine.connect(shineGain)
-      shineGain.connect(out)
-      return { sources: [lead, shimmer, shine], stopAt: t + total + 0.28 }
+  // ── Line-clear reward ladder (1 / 2 / 3 / 4 lines) ──────────────────────
+  // Acceptance said the old tiers were "almost the same sound": they differed
+  // mainly in PITCH (a rising arpeggio started higher), and pitch alone does
+  // not read as "bigger reward" blind. So all four tiers now step on SEVEN
+  // axes at once, and they all come out of one `clearVoice` builder — same
+  // instrument, same C-major line, each tier carrying that line FURTHER:
+  //
+  //   tier    notes  line             step    lead  layers            length
+  //   clear1  2      G4 C5            0.082   0.30  lead + octave     ~0.37 s
+  //   clear2  3      …  E5            0.075   0.36  + sine body       ~0.54 s
+  //   clear3  5      …  G5 C6         0.068   0.42  + saw edge/shine  ~0.75 s
+  //   tetris  7      …  E6 G6         0.062   0.46  + saw chorus,
+  //                                                 sparkle, held
+  //                                                 C-major resolve   ~1.23 s
+  //
+  // Levels are peak-summed against the untouched reward voices so the clears
+  // never shout them down: clear3 (≈0.54 rms) stays just under tspin (0.47
+  // lead + shimmer), and the Tetris climax (≈0.51 rms) stays just under the
+  // record fanfare (≈0.53) — the personal best remains the loudest moment.
+  clear1: clearVoice({
+    // A modest, unhurried "up" — two notes and a soft bell tail. Small, but
+    // it is a MELODY with a ringing top note, not a blip.
+    seq: [392.0, 523.3], // G4 C5
+    noteDur: 0.082,
+    gain: 0.3,
+    octave: 0.16,
+    hold: 0.05,
+    tail: 0.16,
+  }),
+  clear2: clearVoice({
+    // The same opening, carried one step further onto E5, with an octave-below
+    // sine body: audibly fuller harmony, half again as long, and louder.
+    seq: [392.0, 523.3, 659.3], // G4 C5 E5
+    noteDur: 0.075,
+    gain: 0.36,
+    octave: 0.2,
+    body: 0.2,
+    hold: 0.08,
+    tail: 0.23,
+  }),
+  clear3: clearVoice({
+    // A proper RUN: five notes up to C6, faster, with a detuned saw edge (the
+    // first bright timbre in the ladder) and a shine sweep off the top note.
+    seq: [392.0, 523.3, 659.3, 784.0, 1046.5], // G4 C5 E5 G5 C6
+    noteDur: 0.068,
+    gain: 0.42,
+    octave: 0.22,
+    body: 0.2,
+    edge: 0.18,
+    hold: 0.11,
+    tail: 0.3,
+    shine: { from: 1046.5, to: 1568.0, sweep: 0.16, level: 0.13, rise: 0.04, fall: 0.3 },
+  }),
+  tetris: clearVoice({
+    // The signature. The line keeps climbing a full octave past clear3 (two
+    // octaves total, seven notes, the fastest step), on the widest timbre (saw
+    // CHORUS ±11 cents) — and then, uniquely, it LANDS: the run releases onto
+    // a sustained C-major triad with a high sparkle over it and a long fade.
+    // Nothing else in the game ends on held harmony, so the step over clear3
+    // is structural, not just louder/higher.
+    seq: [392.0, 523.3, 659.3, 784.0, 1046.5, 1318.5, 1568.0], // G4 C5 E5 G5 C6 E6 G6
+    noteDur: 0.062,
+    gain: 0.46,
+    octave: 0.24,
+    body: 0.22,
+    edge: 0.34,
+    edgeDetunes: [-11, 11],
+    hold: 0, // no sustain on the run — the resolve chord takes over instead
+    tail: 0.24,
+    shine: { from: 1046.5, to: 2093.0, sweep: 0.2, level: 0.15, rise: 0.05, fall: 0.3 },
+    chord: {
+      freqs: [523.3, 659.3, 784.0], // C5 E5 G5 — the tonic, an octave under the top
+      levels: [0.4, 0.32, 0.28],
+      level: 0.75,
+      hold: 0.34,
+      tail: 0.46,
     },
-  },
+    sparkle: { freq: 1568.0, level: 0.1, rise: 0.08, fall: 0.64 }, // G6 bell over the resolve
+  }),
 
   // Level up: a stepwise rising run G4→G5 with the octave shimmer and a longer
   // tail — an "arrival", distinct in contour from the fast Tetris arpeggio.

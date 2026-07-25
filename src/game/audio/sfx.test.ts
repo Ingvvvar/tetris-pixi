@@ -257,3 +257,37 @@ describe('createGameAudio — transition whoosh & menu ambient (phase 8 CP3)', (
     expect(SFX.menuAmbient.class).toBe('jingle')
   })
 })
+
+// --- line-clear reward ladder (post-acceptance rework) ---------------------
+// Project rule: voice-table values are TASTE (frequencies, gains, envelopes)
+// and are deliberately not pinned — they are verified by ear on the device.
+// What IS pinned here is the RELATION the rework exists for: acceptance found
+// 1/2/3/4 lines nearly indistinguishable because they differed mostly in pitch.
+// Each tier must now be strictly longer and strictly denser than the one below,
+// with the Tetris clearly separated — so the gradation cannot silently collapse
+// back into "the same sound, a bit higher" under future taste tweaks.
+describe('line-clear ladder — clear1 < clear2 < clear3 < tetris', () => {
+  const TIERS: SfxName[] = ['clear1', 'clear2', 'clear3', 'tetris']
+  const built = (name: SfxName) => SFX[name].build(mockCtx, mockGain() as unknown as GainNode)
+
+  it('each tier lasts strictly longer than the one below it', () => {
+    const durations = TIERS.map((name) => built(name).stopAt)
+    for (let i = 1; i < durations.length; i++) {
+      expect(durations[i], TIERS[i]).toBeGreaterThan(durations[i - 1])
+    }
+  })
+
+  it('each tier stacks strictly more oscillator layers than the one below it', () => {
+    const layers = TIERS.map((name) => built(name).sources.length)
+    for (let i = 1; i < layers.length; i++) {
+      expect(layers[i], TIERS[i]).toBeGreaterThan(layers[i - 1])
+    }
+  })
+
+  it('the Tetris is a climax, not merely the next step above clear3', () => {
+    const three = built('clear3')
+    const four = built('tetris')
+    expect(four.stopAt).toBeGreaterThan(three.stopAt * 1.4)
+    expect(four.sources.length).toBeGreaterThanOrEqual(three.sources.length + 3)
+  })
+})
