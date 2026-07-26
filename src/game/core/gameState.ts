@@ -67,6 +67,22 @@ export type Command =
   | 'hold'
 
 /**
+ * softDropOn/Off are STATE commands: each mirrors whether the key/finger is
+ * currently down, so the two halves must always travel together. Every other
+ * command is a one-shot that acts once and is done.
+ *
+ * This distinction is load-bearing in two places that must agree, which is why
+ * the predicate lives here (with the vocabulary itself) rather than in either
+ * consumer: `machine.filterCommandsOnPause` keeps the pair across a pause, and
+ * `tickGame` replays the pair when a mid-batch abort discards the rest of the
+ * input. Dropping either half desyncs `softDropping` from the physical key —
+ * On-only through leaves the stack falling at ×20 with nothing held.
+ */
+export function isSoftDropStateCommand(command: Command): boolean {
+  return command === 'softDropOn' || command === 'softDropOff'
+}
+
+/**
  * Events emitted by state changes. Since phase 7 they are the ONLY channel
  * feeding audio/effects (CLAUDE.md rule 1: core stays pure, subscribers
  * react); payloads are fresh plain data — never live views into the state.
@@ -669,8 +685,20 @@ export function tickGame(game: GameState, commands: readonly Command[]): TickEve
   game.tickCount++
   const events: TickEvent[] = []
   const ctx: TickContext = { timerArmed: false }
-  for (const command of commands) {
-    if (applyCommand(game, command, events, ctx) === 'abortTick') {
+  for (let i = 0; i < commands.length; i++) {
+    if (applyCommand(game, commands[i], events, ctx) === 'abortTick') {
+      // The tick ends here (a spawn or a game over happened mid-batch) and the
+      // REST OF THE BATCH IS DISCARDED: a freshly spawned piece must not inherit
+      // the tail of the previous piece's input. One exception, and it is the same
+      // one machine.filterCommandsOnPause makes on the pause path: soft drop is
+      // STATE, not a one-shot. `['hardDrop','softDropOff']` lands in a single
+      // batch whenever the player releases ↓ within a frame of pressing Space,
+      // and the adapter has already cleared its own mirror, so a discarded Off
+      // would leave softDropping stuck true forever — every later piece falling
+      // at ×20 with no key held. Replay only the state commands, in order.
+      for (const rest of commands.slice(i + 1)) {
+        if (isSoftDropStateCommand(rest)) applyCommand(game, rest, events, ctx)
+      }
       applyUltraLimit(game, events)
       return events
     }

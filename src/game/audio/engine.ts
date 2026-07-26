@@ -60,6 +60,8 @@ export function isMutedInitially(): boolean {
 export function createAudioEngine(): AudioEngine {
   let ctx: AudioContext | null = null
   let master: GainNode | null = null
+  /** Web Audio could not be created here — every voice becomes a no-op, the game plays on. */
+  let unavailable = false
   let muted = isMutedInitially()
   let activeFxVoices = 0
   const lastPlayedAt = new Map<string, number>()
@@ -67,13 +69,33 @@ export function createAudioEngine(): AudioEngine {
   const playedLog: string[] = []
 
   const unlock = (): void => {
+    if (unavailable) return
     if (!ctx) {
-      ctx = new AudioContext()
-      master = ctx.createGain()
-      master.gain.value = muted ? 0 : MASTER_GAIN
-      master.connect(ctx.destination)
+      try {
+        ctx = new AudioContext()
+        master = ctx.createGain()
+        master.gain.value = muted ? 0 : MASTER_GAIN
+        master.connect(ctx.destination)
+      } catch {
+        // No Web Audio here: a missing constructor (old WebViews), Web Audio
+        // disabled by policy or an extension, no output device. Sound is a
+        // nice-to-have and MUST NOT take the game with it — unlock() is the
+        // FIRST statement of both the uiAction and the system-key handlers, and
+        // the bridge does not guard its listeners, so a throw escaping here
+        // would stop dispatch() from ever running: Play, Enter, pause, restart
+        // and mute would all be silently dead while the menu still rendered.
+        unavailable = true
+        ctx = null
+        master = null
+        return
+      }
     }
-    if (ctx.state === 'suspended') void ctx.resume()
+    // Not merely 'suspended': WebKit parks the context in the non-standard
+    // 'interrupted' state on a phone call / Siri / app switch, and play()'s
+    // `state !== 'running'` gate then drops every voice for the rest of the
+    // session — silent game, mute button still reading "on". Resuming on
+    // anything that is not 'running' covers both states (and any future one).
+    if (ctx.state !== 'running') void ctx.resume().catch(() => {})
   }
 
   const setMuted = (value: boolean): void => {

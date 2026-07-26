@@ -631,6 +631,66 @@ describe('soft drop flag across spawns (CP4 pin)', () => {
   })
 })
 
+// An aborting command (hardDrop / hold) ends the tick and DISCARDS the rest of
+// the batch, so a fresh piece never inherits the previous piece's one-shot input.
+// Soft drop is the one exception: it is STATE mirroring the physical key, and the
+// input adapter clears its own mirror on keyup, so a discarded softDropOff would
+// strand core at ×20 forever. Same rule the pause path already applies via
+// machine.filterCommandsOnPause — one predicate, isSoftDropStateCommand.
+describe('abortTick preserves soft-drop STATE from the discarded tail', () => {
+  it('hardDrop + softDropOff in one batch: the release is NOT swallowed', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['softDropOn'])
+    expect(game.softDropping).toBe(true)
+    // Player holds ↓, presses Space, releases ↓ within the same frame.
+    tickGame(game, ['hardDrop', 'softDropOff'])
+    expect(game.softDropping).toBe(false)
+  })
+
+  it('hold + softDropOff in one batch: the mirror-image abort path', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['softDropOn'])
+    expect(game.softDropping).toBe(true)
+    tickGame(game, ['hold', 'softDropOff'])
+    expect(game.softDropping).toBe(false)
+  })
+
+  it('the ON half is preserved too (release then press within a frame)', () => {
+    const game = createGame(DEFAULT_SEED)
+    expect(game.softDropping).toBe(false)
+    tickGame(game, ['hardDrop', 'softDropOn'])
+    expect(game.softDropping).toBe(true)
+  })
+
+  it('the LAST state command wins, in order', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['hardDrop', 'softDropOn', 'softDropOff'])
+    expect(game.softDropping).toBe(false)
+    const game2 = createGame(DEFAULT_SEED)
+    tickGame(game2, ['hardDrop', 'softDropOff', 'softDropOn'])
+    expect(game2.softDropping).toBe(true)
+  })
+
+  it('one-shots in the discarded tail are still dropped (the abort rule holds)', () => {
+    const game = createGame(DEFAULT_SEED)
+    const spawnCol = game.active?.col
+    // moveLeft after the aborting hardDrop must NOT reach the freshly spawned piece.
+    const events = tickGame(game, ['hardDrop', 'moveLeft', 'softDropOff'])
+    expect(game.active?.col).toBe(spawnCol)
+    expect(events.some((e) => e.type === 'pieceMoved')).toBe(false)
+    expect(game.softDropping).toBe(false)
+  })
+
+  it('a stuck ×20 is impossible after the release: the next piece falls at level speed', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickGame(game, ['softDropOn'])
+    tickGame(game, ['hardDrop', 'softDropOff'])
+    const row = game.active?.row
+    tickN(game, 3) // at ×20 this would already be 1 row down (acc 60)
+    expect(game.active?.row).toBe(row)
+  })
+})
+
 // --- Full determinism test (SPEC §13 phase 3) ---
 
 interface ScriptEntry {

@@ -4,6 +4,7 @@
 // itself is DERIVED there ('menu' when no session exists, else the session's
 // GameStatus) and is never stored separately.
 
+import { isSoftDropStateCommand } from './gameState'
 import type { Command, GameStatus } from './gameState'
 
 /** Session statuses plus 'menu' (no session exists): the full UI phase. */
@@ -50,9 +51,9 @@ export function transitionPhase(phase: GamePhase, action: PhaseAction): GamePhas
   return TRANSITIONS[phase][action] ?? null
 }
 
-function isSoftDropState(command: Command): boolean {
-  return command === 'softDropOn' || command === 'softDropOff'
-}
+// The soft-drop-is-state predicate lives with the Command vocabulary in
+// gameState.ts: tickGame's abort path needs exactly the same rule, and two
+// copies of it would be free to drift apart.
 
 /**
  * Gate for the single command sink feeding the tick buffer. One-shots are
@@ -63,7 +64,7 @@ function isSoftDropState(command: Command): boolean {
  * pressed while paused leaves soft drop dead after resume.
  */
 export function isCommandAllowed(phase: GamePhase, command: Command): boolean {
-  return phase === 'playing' || isSoftDropState(command)
+  return phase === 'playing' || isSoftDropStateCommand(command)
 }
 
 /**
@@ -75,5 +76,5 @@ export function isCommandAllowed(phase: GamePhase, command: Command): boolean {
  * state commands stay, in order: their net effect must survive the pause.
  */
 export function filterCommandsOnPause(commands: readonly Command[]): Command[] {
-  return commands.filter(isSoftDropState)
+  return commands.filter(isSoftDropStateCommand)
 }
