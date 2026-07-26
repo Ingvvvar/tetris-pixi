@@ -4,6 +4,7 @@ import { pieceCells, getCell, setCell } from './board'
 import {
   DEFAULT_SEED,
   GRAVITY_UNITS_PER_ROW,
+  MAX_LOCK_RESETS,
   QUEUE_LENGTH,
   SOFT_DROP_FACTOR,
   SPAWN_COL,
@@ -616,6 +617,76 @@ describe('preview queue (CP4, SPEC §3)', () => {
       expect(game.queue, `piece ${i} after lock`).toHaveLength(5)
     }
     expect(game.status).toBe('playing')
+  })
+})
+
+// Coverage gaps found by mutation (pre-release audit). Both guard rules the
+// phase-3 plan argued for at length, and both survived the suite because every
+// existing test happened to reach them with a near-empty accumulator / a fresh
+// reset budget.
+describe('gravity accumulator is cleared on spawn (anti-banking, phase 3)', () => {
+  const RATE = gravityUnitsPerTick(1)
+
+  it('a fresh piece does NOT inherit the previous piece’s banked gravity', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickN(game, 59) // 59/60 of a row banked; 59 × 1024 < 61440, so no descent yet
+    expect(game.gravityAcc).toBe(59 * RATE)
+    expect(game.active?.row).toBe(spawnAnchor(game.active!.pieceId).row)
+
+    tickGame(game, ['hardDrop']) // lock + spawn
+    expect(game.gravityAcc).toBe(0)
+
+    const spawnRow = game.active?.row
+    tickGame(game, []) // one tick on a clean accumulator moves nothing…
+    expect(game.active?.row).toBe(spawnRow) // …the piece must not jump a row
+  })
+
+  it('the hold swap also starts the incoming piece with a clean accumulator', () => {
+    const game = createGame(DEFAULT_SEED)
+    tickN(game, 59)
+    expect(game.gravityAcc).toBe(59 * RATE)
+    tickGame(game, ['hold'])
+    expect(game.gravityAcc).toBe(0)
+  })
+})
+
+describe('lock-reset refill needs a STRICTLY lower descent (SPEC §6 anti-stall)', () => {
+  /**
+   * A T in spawn orientation has its lowest cell one row ABOVE its anchor
+   * (minCellY = 1); in R it sits at the anchor (minCellY = 0). So a piece that
+   * rotated R→spawn has "lifted" without lowestRow changing, and the next
+   * descent brings its lowest cell back to exactly the recorded minimum — the
+   * boundary the `<` guard exists for. Reset budget starts exhausted.
+   */
+  const liftedT = (lowestRow: number): GameState => {
+    const game = createGame(SEED)
+    game.active = makeActivePiece(3, 0, 3, 11) // lowest cell at row 12
+    const active = game.active
+    if (!active) throw new Error('no active piece')
+    active.lockResets = MAX_LOCK_RESETS
+    active.lowestRow = lowestRow
+    game.gravityAcc = GRAVITY_UNITS_PER_ROW // the next tick descends exactly one row
+    return game
+  }
+
+  it('a descent that only RETURNS to the recorded minimum does not refill', () => {
+    const game = liftedT(11)
+    tickGame(game, [])
+    const active = game.active
+    if (!active) throw new Error('no active piece')
+    expect(active.row).toBe(10) // it did descend…
+    expect(active.lowestRow).toBe(11) // …to lowest cell 11: EQUAL, not below
+    expect(active.lockResets).toBe(MAX_LOCK_RESETS) // budget stays spent
+  })
+
+  it('a descent STRICTLY below the recorded minimum refills the budget', () => {
+    const game = liftedT(12)
+    tickGame(game, [])
+    const active = game.active
+    if (!active) throw new Error('no active piece')
+    expect(active.row).toBe(10)
+    expect(active.lowestRow).toBe(11) // 11 < 12 → a new minimum is recorded
+    expect(active.lockResets).toBe(0) // …and the budget is honestly refilled
   })
 })
 
@@ -1667,6 +1738,30 @@ describe('T-spin detection wiring (phase 7b CP1)', () => {
     expect(a.lastActionRotation).toBe(true)
 
     expect(tSpinOf(lockActivePiece(game))).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
+  })
+
+  // Coverage gap found by mutation: counting every DIFFICULT clear as a Tetris
+  // survived the suite, because the only multi-line rigs are actual Tetrises.
+  // The Game Over screen shows this number to the player, so it must mean
+  // "four-line clears", not "clears that armed back-to-back".
+  it('tetrisCount counts FOUR-line clears only, not every "difficult" clear', () => {
+    // A T-spin Single: difficult (it arms B2B) but emphatically not a Tetris.
+    const rowFill: Array<[number, number]> = [0, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => [c, 0])
+    const game = seatT(2, 0, 0, [...rowFill, [0, 2]])
+    const events = lockActivePiece(game)
+    expect(tSpinOf(events)).toEqual({ type: 'tSpin', variant: 'full', lines: 1 })
+    expect(game.lines).toBe(1)
+    expect(game.backToBack).toBe(true) // it IS difficult…
+    expect(game.tetrisCount).toBe(0) // …and it is NOT a Tetris
+    expect(game.tspinCount).toBe(1)
+  })
+
+  it('a real four-line clear is the only thing that raises tetrisCount', () => {
+    const game = createGame(DEFAULT_SEED)
+    clearRig(game, 4)
+    expect(game.lines).toBe(4)
+    expect(game.tetrisCount).toBe(1)
+    expect(game.tspinCount).toBe(0)
   })
 
   it('…and the SAME pose is only a mini without the far kick (the promotion is what did it)', () => {

@@ -154,6 +154,47 @@ describe('sprint completion — lines ≥ 40', () => {
     expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
     expect(events).not.toContainEqual({ type: 'gameOver', reason: 'complete' })
   })
+
+  /**
+   * DECISION (pre-release audit, mutation finding M20): when ONE lock both tops
+   * the player out AND delivers the 40th line, the TOP-OUT wins — the run ends
+   * `lockOut`, i.e. a DNF that can never become a record.
+   *
+   * Why this way round. A lock out means the piece came to rest entirely above
+   * the visible field: the player has lost, and the only rows such a lock can
+   * complete are buffer rows on an already-catastrophic stack. Letting the
+   * completion win would mint a Sprint personal best out of a lost game —
+   * records.isBetter deliberately refuses non-completed Sprint runs, and this
+   * ordering is what keeps that promise honest at the boundary.
+   *
+   * The clear itself still HAPPENS (lines reaches 40): the pipeline clears and
+   * scores first, then judges how the run ended. Only the verdict differs.
+   */
+  it('a lock that tops out AND reaches 40 lines is a lockOut, not a completion', () => {
+    const g = createGame(1, 'sprint')
+    g.lines = 39
+    // Row 20 is the first buffer row: filling cols 0-8 and dropping the vertical
+    // I into col 9 completes it, and the I's lowest cell sits AT row 20, so the
+    // lock is entirely above the visible field → lock out.
+    stageSingleClear(g, 20)
+    const events = lockActivePiece(g)
+    expect(g.lines).toBe(SPRINT_TARGET_LINES) // the 40th line was really cleared
+    expect(g.status).toBe('gameover')
+    expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+    expect(events).not.toContainEqual({ type: 'gameOver', reason: 'complete' })
+    expect(events.filter((e) => e.type === 'gameOver')).toHaveLength(1) // exactly one verdict
+  })
+
+  it('the SAME clear one row lower (inside the visible field) IS a completion', () => {
+    // Control for the test above: only the lock-out geometry differs.
+    const g = createGame(1, 'sprint')
+    g.lines = 39
+    stageSingleClear(g, 19) // top visible row → not a lock out
+    const events = lockActivePiece(g)
+    expect(g.lines).toBe(SPRINT_TARGET_LINES)
+    expect(events).toContainEqual({ type: 'gameOver', reason: 'complete' })
+    expect(events).not.toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+  })
 })
 
 describe('ultra completion — EXACTLY at tick 7200 (boundary, checked AFTER the tick)', () => {
@@ -184,6 +225,37 @@ describe('ultra completion — EXACTLY at tick 7200 (boundary, checked AFTER the
     expect(g.lines).toBe(6) // the line cleared on the boundary tick counted
     expect(g.status).toBe('gameover')
     expect(ev).toContainEqual({ type: 'gameOver', reason: 'timeUp' })
+  })
+
+  // Coverage gaps found by mutation (pre-release audit): the Sprint completion
+  // condition leaking into Ultra, and the status guard that stops the time
+  // limit from overwriting a verdict the same tick already reached.
+  it('Ultra is NOT ended by the Sprint line target — only the clock ends it', () => {
+    const g = createGame(1, 'ultra')
+    g.lines = SPRINT_TARGET_LINES - 1
+    stageSingleClear(g, 0)
+    const events = lockActivePiece(g)
+    expect(g.lines).toBe(SPRINT_TARGET_LINES)
+    expect(g.status).toBe('playing') // the run continues; score is the metric
+    expect(events.some((e) => e.type === 'gameOver')).toBe(false)
+    expect(g.active).not.toBeNull() // a new piece spawned as usual
+  })
+
+  it('a top-out ON the limit tick stays a lockOut — timeUp must not overwrite it', () => {
+    const g = createGame(1, 'ultra')
+    g.tickCount = ULTRA_LIMIT_TICKS - 1 // the next tick IS the limit tick
+    // An O resting on a two-cell pillar entirely inside the buffer: the hard
+    // drop moves it 0 rows and locks it above the visible field → lock out,
+    // on exactly the tick the Ultra clock expires.
+    setCell(g.board, 5, 21, 1)
+    setCell(g.board, 6, 21, 1)
+    g.active = makeActivePiece(2, 0, 4, 20) // O cells at cols 5-6, rows 22-23
+    const events = tickGame(g, ['hardDrop'])
+    expect(g.tickCount).toBe(ULTRA_LIMIT_TICKS)
+    expect(g.status).toBe('gameover')
+    expect(events).toContainEqual({ type: 'gameOver', reason: 'lockOut' })
+    expect(events).not.toContainEqual({ type: 'gameOver', reason: 'timeUp' })
+    expect(events.filter((e) => e.type === 'gameOver')).toHaveLength(1)
   })
 
   it('marathon and sprint have no tick limit', () => {
