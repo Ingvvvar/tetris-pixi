@@ -94,8 +94,41 @@ describe('dragStep — soft-drop engagement (partitioned at the flick window)', 
     expect(run([sample({ dy: 60, dx: 31, elapsedMs: 300 })]).commands).not.toContain('softDropOn') // 60 < 2·31
   })
 
+  // Coverage gap found by mutation (pre-release audit): every dominance test
+  // above uses a RIGHTWARD drag, where |dx| === dx, so dropping the Math.abs
+  // changes nothing there — while every LEFTWARD drag would then be compared
+  // against a negative bound and always pass, engaging soft drop on a diagonal.
+  it('dominance is judged on |dx|: the LEFTWARD mirror behaves identically', () => {
+    expect(run([sample({ dy: 60, dx: -30, elapsedMs: 300 })]).commands).toContain('softDropOn')
+    expect(run([sample({ dy: 60, dx: -31, elapsedMs: 300 })]).commands).not.toContain('softDropOn')
+  })
+
+  it('never engages soft drop on a down-LEFT diagonal (|dy| == |dx|)', () => {
+    const { commands, state } = run([sample({ dy: 90, dx: -90, elapsedMs: 300 })])
+    expect(commands.includes('softDropOn')).toBe(false)
+    expect(state.softOn).toBe(false)
+  })
+
   it('guards a transient cellPx <= 0 (phase-6 layout) — no commands, no infinite loop', () => {
     expect(run([sample({ dx: 1000, dy: 1000, cellPx: 0 })]).commands).toEqual([])
+  })
+
+  // The guard must be `<= 0`, not `=== 0`: a NEGATIVE transient cellPx inverts
+  // every threshold, so the advance loop's condition can never stop being true —
+  // the tab hangs. It must also hand back the CARRIED drag state, not a reset
+  // one, or the piece jumps when the layout settles.
+  it('refuses a NEGATIVE cellPx and preserves the accumulated drag', () => {
+    const carried: DragState = { col: 3, softOn: true }
+    const r = dragStep(carried, sample({ dx: 1000, dy: 1000, cellPx: -CELL }))
+    expect(r.commands).toEqual([])
+    expect(r.state).toBe(carried)
+  }, 2000)
+
+  it('a zero cellPx also preserves the accumulated drag (no reset to INITIAL_DRAG)', () => {
+    const carried: DragState = { col: -2, softOn: true }
+    const r = dragStep(carried, sample({ dx: 1000, dy: 1000, cellPx: 0 }))
+    expect(r.commands).toEqual([])
+    expect(r.state).toBe(carried)
   })
 
   it('emits softDropOn only once across repeated downward samples', () => {

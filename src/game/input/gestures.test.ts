@@ -56,6 +56,29 @@ describe('classifyRelease — hard drop (the §9.2 accidental-hard-drop guards)'
     expect(classifyRelease(gesture({ ...base, dy: 60, dx: 31 }))).toBeNull() // 60 < 2·31
   })
 
+  // Coverage gap found by mutation (pre-release audit): every dominance test
+  // above uses a RIGHTWARD stroke, where |dx| and dx are the same number. Drop
+  // the Math.abs and the guard still passes them — while any leftward-diagonal
+  // throw compares against a NEGATIVE bound and always "qualifies", i.e. the
+  // §9.2 headline risk (an accidental hard drop) returns for half the screen.
+  it('dominance is judged on |dx|: the LEFTWARD mirror behaves identically', () => {
+    expect(classifyRelease(gesture({ ...base, dy: 60, dx: -30 }))).toBe('hardDrop') // 60 >= 2·30
+    expect(classifyRelease(gesture({ ...base, dy: 60, dx: -31 }))).toBeNull() // 60 < 2·31
+  })
+
+  it('a fast down-LEFT diagonal is never a hard drop', () => {
+    // |dy| == |dx|: as diagonal as it gets, and fast/far enough on every other
+    // gate — only dominance may refuse it, and it must.
+    expect(classifyRelease(gesture({ ...base, dy: 80, dx: -80 }))).toBeNull()
+    expect(classifyRelease(gesture({ ...base, dy: 80, dx: 80 }))).toBeNull()
+  })
+
+  it('a NEGATIVE cellPx is refused like zero (the guard is <= 0, not === 0)', () => {
+    // A transient negative cell size would make every distance/velocity floor
+    // negative, so a motionless twitch would satisfy them all.
+    expect(classifyRelease(gesture({ ...base, dy: 60, cellPx: -CELL }))).toBeNull()
+  })
+
   it('velocity EXACTLY at the floor qualifies; just below does not', () => {
     // dur 175 (inside the < 180 window) → velocity floor = 0.012·175·24 = 50.4px,
     // ABOVE the 48px distance floor, so velocity is the binding gate. Same float
@@ -97,6 +120,12 @@ describe('classifyRelease — hold (swipe up)', () => {
   it('vertical dominance EXACTLY 2:1 qualifies; more horizontal does not', () => {
     expect(classifyRelease(gesture({ ...base, dy: -60, dx: 30 }))).toBe('hold')
     expect(classifyRelease(gesture({ ...base, dy: -60, dx: 31 }))).toBeNull()
+  })
+
+  /** Same |dx| gap as the hard-drop branch — this condition is duplicated there. */
+  it('dominance is judged on |dx| here too: the LEFTWARD mirror behaves identically', () => {
+    expect(classifyRelease(gesture({ ...base, dy: -60, dx: -30 }))).toBe('hold')
+    expect(classifyRelease(gesture({ ...base, dy: -60, dx: -31 }))).toBeNull()
   })
 })
 

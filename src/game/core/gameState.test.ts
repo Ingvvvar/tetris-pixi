@@ -1638,6 +1638,47 @@ describe('T-spin detection wiring (phase 7b CP1)', () => {
     for (const [c, r] of [[3, 1], [5, 1], [3, 3]] as Array<[number, number]>) setCell(game.board, c, r, 7)
     expect(tSpinOf(tickGame(game, ['hardDrop']))).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
   })
+
+  // Coverage gap found by mutation (pre-release audit): the mini→full promotion
+  // is pinned only by tspin.test.ts, which HAND-FEEDS lastKickTest = 5. Nothing
+  // ever drove a rotation that actually reaches the far kick, so "never try the
+  // 5th kick" and "clamp the reported kick index to 4" both survived the suite
+  // even though they would silently kill every TST promotion in play. This runs
+  // the whole chain for real: rotateCW → srs kick 5 → active.lastKickTest →
+  // detectSpin → tSpin event.
+  it('a real kick-5 rotation promotes a mini T-spin to FULL, end to end', () => {
+    const game = createGame(SEED)
+    // (4,10) kills kicks 1 and 4; (3,12) kills kicks 2 and 3 → the rotation
+    // lands on kick 5, anchor (2,8). Corners of the resulting centre (3,9) are
+    // (2,8) (4,8) (2,10) (4,10): three filled → T-spin; of the two FRONT corners
+    // for rotation R — (4,10) and (4,8) — only one is filled, so this is a MINI
+    // that solely the kick-5 promotion can turn into a full. (3,7) grounds it.
+    for (const [c, r] of [[4, 10], [3, 12], [2, 8], [2, 10], [3, 7]] as Array<[number, number]>) {
+      setCell(game.board, c, r, 7)
+    }
+    game.active = makeActivePiece(3, 0, 3, 10)
+    game.gravityAcc = 0
+
+    tickGame(game, ['rotateCW'])
+    const a = activeOf(game)
+    expect(a.rotation).toBe(1)
+    expect([a.col, a.row]).toEqual([2, 8])
+    expect(a.lastKickTest).toBe(5) // the index survived srs → gameState
+    expect(a.lastActionRotation).toBe(true)
+
+    expect(tSpinOf(lockActivePiece(game))).toEqual({ type: 'tSpin', variant: 'full', lines: 0 })
+  })
+
+  it('…and the SAME pose is only a mini without the far kick (the promotion is what did it)', () => {
+    const game = createGame(SEED)
+    for (const [c, r] of [[4, 10], [3, 12], [2, 8], [2, 10], [3, 7]] as Array<[number, number]>) {
+      setCell(game.board, c, r, 7)
+    }
+    game.active = makeActivePiece(3, 1, 2, 8) // identical placement…
+    activeOf(game).lastActionRotation = true
+    activeOf(game).lastKickTest = 1 // …reached by a near kick instead
+    expect(tSpinOf(lockActivePiece(game))).toEqual({ type: 'tSpin', variant: 'mini', lines: 0 })
+  })
 })
 
 describe('T-spin determinism (phase 7b CP1)', () => {

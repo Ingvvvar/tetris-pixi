@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { createBoard, setCell } from './board'
-import { SPRINT_TARGET_LINES, TICK_MS, ULTRA_LIMIT_TICKS } from './constants'
+import { SPRINT_TARGET_LINES, ULTRA_LIMIT_TICKS } from './constants'
 import {
   createGame,
   lockActivePiece,
@@ -8,7 +8,7 @@ import {
   tickGame,
   type GameState,
 } from './gameState'
-import { GAME_MODES, elapsedMs, remainingTicks } from './modes'
+import { GAME_MODES, remainingTicks } from './modes'
 
 // A single-line clear on a lock: cols 0-8 of `row` are filled, a vertical I
 // (rotation 1) dropped into col 9 completes exactly that row.
@@ -92,22 +92,17 @@ describe('stat counters — deterministic, incremented in core', () => {
 })
 
 describe('timer — derived from tickCount, never wall-clock', () => {
-  it('elapsedMs = tickCount × TICK_MS', () => {
-    expect(elapsedMs(0)).toBe(0)
-    expect(elapsedMs(60)).toBe(60 * TICK_MS)
-    expect(elapsedMs(7200)).toBe(7200 * TICK_MS)
-  })
-
   it('identical tickCount → STRICTLY equal elapsed, whatever the frame slicing', () => {
     const a = createGame(1)
     const b = createGame(1)
     for (let i = 0; i < 100; i++) tickGame(a, [])
     for (let i = 0; i < 40; i++) tickGame(b, [])
     for (let i = 0; i < 60; i++) tickGame(b, [])
+    // The record metric is tickCount itself — an integer, so two runs that took
+    // the same number of ticks compare bit-identically no matter how the frames
+    // were sliced. Nothing here is ever derived through float ms.
     expect(a.tickCount).toBe(b.tickCount)
-    // The record metric is tickCount itself (integer) — bit-identical. Display ms
-    // is derived and here matches strictly too (same integer × same constant).
-    expect(elapsedMs(a.tickCount)).toBe(elapsedMs(b.tickCount))
+    expect(Number.isInteger(a.tickCount)).toBe(true)
   })
 
   it('remainingTicks counts down for ultra only, clamped at 0', () => {

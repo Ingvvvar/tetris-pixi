@@ -297,6 +297,53 @@ describe('findFullRows (phase 7 CP1)', () => {
     expect(findFullRows(board)).toEqual([25])
   })
 
+  // Coverage gaps found by mutation (pre-release audit). Every existing test
+  // fills rows COMPLETELY, so a column scan that skips an edge column still
+  // reports those rows full and survives the suite — while a row missing only
+  // its edge cell would be wrongly cleared in play. The row scan had the mirror
+  // gap at the top of the buffer. These are the negative/edge cases.
+  it('a row filled except the LEFTMOST column is NOT full', () => {
+    const board = createBoard()
+    fillRow(board, 6)
+    setCell(board, 0, 6, 0) // only column 0 empty
+    expect(findFullRows(board)).toEqual([])
+    const before = structuredClone(board)
+    expect(clearFullLines(board)).toEqual([])
+    expect(board).toEqual(before) // and the row survives untouched
+    setCell(board, 0, 6, 1) // control: plug the hole and it becomes full
+    expect(findFullRows(board)).toEqual([6])
+  })
+
+  it('a row filled except the RIGHTMOST column is NOT full', () => {
+    const board = createBoard()
+    fillRow(board, 6)
+    setCell(board, BOARD_COLS - 1, 6, 0) // only column 9 empty
+    expect(findFullRows(board)).toEqual([])
+    const before = structuredClone(board)
+    expect(clearFullLines(board)).toEqual([])
+    expect(board).toEqual(before)
+    setCell(board, BOARD_COLS - 1, 6, 1) // control
+    expect(findFullRows(board)).toEqual([6])
+  })
+
+  it('every single-column hole blocks the clear, at every column', () => {
+    for (let hole = 0; hole < BOARD_COLS; hole++) {
+      const board = createBoard()
+      fillRow(board, 3)
+      setCell(board, hole, 3, 0)
+      expect(findFullRows(board), `hole at column ${hole}`).toEqual([])
+    }
+  })
+
+  it('the TOP buffer row (row 39) is inspected and cleared like any other', () => {
+    const board = createBoard()
+    fillRow(board, BOARD_ROWS - 1)
+    expect(findFullRows(board)).toEqual([BOARD_ROWS - 1])
+    expect(clearFullLines(board)).toEqual([BOARD_ROWS - 1])
+    expect(getCell(board, 0, BOARD_ROWS - 1)).toBe(0)
+    expect(nonEmptyCells(board)).toEqual([])
+  })
+
   it('never mutates the board', () => {
     const board = createBoard()
     fillRow(board, 0)

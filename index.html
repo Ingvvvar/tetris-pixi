@@ -10,7 +10,10 @@
     <meta name="theme-color" content="#0a0a12" />
     <!-- PWA (phase 8 task 3): installable / add-to-home, standalone display.
          Leading-slash paths — Vite prepends the base (/tetris-pixi/) in both dev
-         and build; %BASE_URL% would double the base on the dev server. -->
+         and build. Do NOT switch these to Vite's BASE_URL placeholder: it
+         doubles the base on the dev server (and, being a placeholder, it gets
+         substituted inside this comment too, which made the shipped HTML read
+         as nonsense). -->
     <link rel="manifest" href="/manifest.webmanifest" />
     <link rel="apple-touch-icon" href="/icon-192.png" />
     <meta name="mobile-web-app-capable" content="yes" />

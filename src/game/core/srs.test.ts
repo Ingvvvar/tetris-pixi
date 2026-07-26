@@ -151,3 +151,61 @@ describe('tryRotate — behaviour (kick test index asserted)', () => {
     expect(result).toEqual({ rotation: 1, col: 3, row: 10, kickTest: null })
   })
 })
+
+// Coverage gap found by mutation (pre-release audit): the suite only ever
+// rotated CCW out of states 1 and 3, so nothing exercised 0→3 — the single most
+// common CCW a player performs (Z on a freshly spawned piece). A sign slip in
+// the target arithmetic (`+3` written as `−1`) makes the modulo go negative, the
+// transition key becomes '0>-1', the kick lookup yields undefined and tryRotate
+// throws a TypeError — a hard crash that shipped completely green.
+describe('rotation target arithmetic — every wrap, both directions', () => {
+  it('CCW out of EVERY orientation wraps correctly (the modulo must never go negative)', () => {
+    const board = createBoard()
+    // T in open space: kick test 1 always fits, so only the target state is under test.
+    expect(tryRotate(board, 3, 0, 3, 10, 'ccw')).toEqual({ rotation: 3, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 1, 3, 10, 'ccw')).toEqual({ rotation: 0, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 2, 3, 10, 'ccw')).toEqual({ rotation: 1, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 3, 3, 10, 'ccw')).toEqual({ rotation: 2, col: 3, row: 10, kickTest: 1 })
+  })
+
+  it('CW out of EVERY orientation wraps correctly (3→0 is the other wrap)', () => {
+    const board = createBoard()
+    expect(tryRotate(board, 3, 0, 3, 10, 'cw')).toEqual({ rotation: 1, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 1, 3, 10, 'cw')).toEqual({ rotation: 2, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 2, 3, 10, 'cw')).toEqual({ rotation: 3, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 3, 3, 3, 10, 'cw')).toEqual({ rotation: 0, col: 3, row: 10, kickTest: 1 })
+  })
+
+  it('the I piece wraps the same way (it reads a different kick table)', () => {
+    const board = createBoard()
+    expect(tryRotate(board, 1, 0, 3, 10, 'ccw')).toEqual({ rotation: 3, col: 3, row: 10, kickTest: 1 })
+    expect(tryRotate(board, 1, 3, 3, 10, 'cw')).toEqual({ rotation: 0, col: 3, row: 10, kickTest: 1 })
+  })
+
+  it('O wraps too, and still reports no kick', () => {
+    expect(tryRotate(createBoard(), 2, 0, 3, 10, 'ccw')).toEqual({
+      rotation: 3, col: 3, row: 10, kickTest: null,
+    })
+  })
+})
+
+// The far kick (test 5) is what promotes a mini T-spin to full (tspin.ts
+// TST_KICK_TEST). Before this test nothing in the suite ever REACHED test 5:
+// tspin.test.ts hand-feeds lastKickTest = 5, so both "never try the last kick"
+// and "clamp the reported index to 4" survived the whole suite.
+describe('the far kick (test 5) is reachable and reported', () => {
+  it('falls through tests 1-4 to test 5 for a T rotating 0→R', () => {
+    // T at (3,10) state 0 occupies (4,12) (3,11) (4,11) (5,11).
+    // JLSTZ 0>1 kicks: 1 (0,0) 2 (−1,0) 3 (−1,+1) 4 (0,−2) 5 (−1,−2).
+    // Test 1 anchor (3,10) needs (4,10); test 4 anchor (3,8) needs it too.
+    // Test 2 anchor (2,10) needs (3,12); test 3 anchor (2,11) needs it too.
+    // So two blockers kill all four, and test 5 anchor (2,8) — cells
+    // (4,9) (3,10) (3,9) (3,8) — is clear.
+    const board = createBoard()
+    setCell(board, 4, 10, 1)
+    setCell(board, 3, 12, 1)
+    expect(tryRotate(board, 3, 0, 3, 10, 'cw')).toEqual({
+      rotation: 1, col: 2, row: 8, kickTest: 5,
+    })
+  })
+})
