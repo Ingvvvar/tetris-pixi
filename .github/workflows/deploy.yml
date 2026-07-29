@@ -1,0 +1,67 @@
+# Build gate + GitHub Pages deploy (SPEC §13, phase 10).
+#
+# The gate is structural, not advisory: lint, test and build are ordinary steps
+# of the `build` job, so the first failure fails the job, the artifact is never
+# uploaded, and `deploy` (needs: build) never starts. Only a green tree is
+# published.
+name: Deploy
+
+on:
+  push:
+    branches: [main]
+  # Lets the gate be exercised from a throwaway branch without deploying it
+  # (see the `if` on the deploy job).
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# One deploy at a time; do NOT cancel a running one — a half-finished Pages
+# deploy is worse than a queued one.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          # LTS in CI even though the dev machine runs Node 25.
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci
+
+      - name: Lint
+        run: npm run lint
+
+      - name: Unit tests
+        run: npm test
+
+      - name: Build
+        run: npm run build
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: dist
+
+  deploy:
+    # Gate: a red build never reaches this job.
+    needs: build
+    # Belt and braces — a manual dispatch from a feature branch must not publish.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
