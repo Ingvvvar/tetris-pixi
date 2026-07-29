@@ -7,16 +7,25 @@ import react from '@vitejs/plugin-react'
 const SW_TEMPLATE = new URL('./sw/sw.js', import.meta.url)
 const PUBLIC_DIR = fileURLToPath(new URL('./public', import.meta.url))
 
-/** Public-dir files worth precaching; everything else there is incidental. */
-const PRECACHE_PUBLIC = /\.(webmanifest|png|svg)$/
+/**
+ * Public-dir files worth precaching; everything else there is incidental.
+ * Deliberately NOT a blanket `\.png$`: og.png is a ~200 KB social-preview card
+ * that only link scrapers ever fetch (they do not run service workers), so
+ * precaching it would cost every installed player that payload for nothing.
+ */
+const PRECACHE_PUBLIC = /^(icon-.*\.png|favicon\.svg|manifest\.webmanifest)$/
 
 /**
  * Emits dist/sw.js from sw/sw.js with a per-release build id and the exact list
  * of URLs this release consists of (pre-release audit finding B1).
  *
- * The id is a hash of the CONTENT of everything shipped, so it changes exactly
- * when the release changes — and because it lands inside sw.js, the browser sees
- * a byte-different worker and actually re-runs install/activate. The old worker
+ * The id is a hash of the CONTENT of everything the worker CACHES (the bundle
+ * plus the precached public files), so it changes exactly when the cached
+ * release changes — and because it lands inside sw.js, the browser sees a
+ * byte-different worker and actually re-runs install/activate. Files shipped but
+ * deliberately not precached (og.png) are outside both the hash and the cache:
+ * nothing the SW serves depends on them, so they must not force every installed
+ * client to re-download the whole precache. The old worker
  * lived in public/ and was copied verbatim, which is precisely why it was never
  * reinstalled and its cache was never purged.
  *
