@@ -94,6 +94,12 @@ A few things that shaped the code:
 - **Determinism is anti-vacuum tested.** Slipping `Math.random` into the bag
   kills 28 tests; using wall-clock time in the lock step kills 5. The
   "same inputs, any frame slicing → deep-equal state" test is the backbone.
+- **A crash in the render loop degrades instead of freezing.** One uncaught
+  throw from a Pixi ticker listener cancels the animation-frame chain for good —
+  a live HUD over a dead game, and the player is told nothing. The frame is
+  guarded: the first failure drops the CRT post-process and play continues, with
+  the menu toggle saying so rather than claiming "On" over effects that are
+  gone; a second failure stops the loop and puts a real message on screen.
 - **The build is reproducible.** `dist/sw.js` embeds a content hash of the
   whole release, which makes that one file a fingerprint of the entire bundle.
   Built locally on Node 25 and by CI on Node 24 it comes out **byte-for-byte
