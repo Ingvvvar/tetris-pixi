@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { gameBridge } from '../game/bridge'
 import { createGameApp, type GameApp } from '../game/render/app'
 
 /** How long the renderer may take to come up before we tell the player it failed. */
@@ -33,6 +34,15 @@ export function GameCanvas() {
    * instead of leaving a live menu with a dead button.
    */
   const [initError, setInitError] = useState<string | null>(null)
+  /**
+   * The frame guard (render/frameGuard.ts) stopped the render loop after a
+   * second throw. Kept apart from initError: a renderer that came up and then
+   * died mid-game is a different sentence to the player, and a late init
+   * success must not clear it.
+   */
+  const [frameError, setFrameError] = useState<string | null>(null)
+
+  useEffect(() => gameBridge.on('rendererFailed', setFrameError), [])
 
   useEffect(() => {
     const container = containerRef.current
@@ -100,16 +110,34 @@ export function GameCanvas() {
     }
   }, [])
 
+  // One panel, two ways to get there: the renderer never started, or it died
+  // mid-frame and the guard stopped the loop. A live crash wins the wording —
+  // telling someone mid-game that the game "can't start" would be nonsense.
+  const failure =
+    frameError !== null
+      ? {
+          title: 'The game stopped',
+          lead: 'The graphics renderer crashed. Reload the page to try again.',
+          detail: frameError,
+        }
+      : initError !== null
+        ? {
+            title: 'Can’t start the game',
+            lead: 'This browser couldn’t initialise the graphics renderer.',
+            detail: initError,
+          }
+        : null
+
   return (
     <>
       <div ref={containerRef} className="game-canvas" />
-      {initError !== null && (
+      {failure !== null && (
         // position: fixed, so it is out of flow and cannot disturb the app grid;
         // z-index above the overlays, or the menu would cover the explanation.
         <div className="init-error" role="alert">
-          <h2>Can’t start the game</h2>
-          <p>This browser couldn’t initialise the graphics renderer.</p>
-          <p className="init-error-detail">{initError}</p>
+          <h2>{failure.title}</h2>
+          <p>{failure.lead}</p>
+          <p className="init-error-detail">{failure.detail}</p>
         </div>
       )}
     </>

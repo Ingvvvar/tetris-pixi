@@ -20,6 +20,7 @@ import {
 import { boardRowToScreenY, PEEK_HEIGHT, WELL_HEIGHT, WELL_WIDTH } from './geometry'
 import { createEffects } from './effects'
 import { createCrtFilter } from './crt'
+import { guardFrame } from './frameGuard'
 import { fallOffsetRows } from './interp'
 import { gravityUnitsPerTick } from '../core/gravity'
 import { remainingTicks, type GameMode } from '../core/modes'
@@ -333,9 +334,17 @@ export async function createGameApp(
   // stage (canvas only — the HUD is DOM). Applied per the resolved config; the
   // DOM scanlines/vignette live in React. Re-applied on the toggleCrt action.
   const crt = createCrtFilter()
+  /**
+   * Set when the frame guard had to strip the post-process after a render error
+   * (phase 10). It is a verdict on THIS GPU context, not on the player's
+   * preference — so it is not persisted, but for the rest of the session the
+   * setting is overridden here (a re-applied filter would only earn the second,
+   * fatal throw) and the UI is told to stop offering the toggle.
+   */
+  let crtFailed = false
   const applyCrt = (): void => {
     const cfg = resolveCrt({
-      enabled: loadCrtEnabled(),
+      enabled: !crtFailed && loadCrtEnabled(),
       mobile: isMobileDevice(),
       reducedMotion: prefersReducedMotion(),
     })
@@ -726,7 +735,42 @@ export async function createGameApp(
       piecesLayer.clear()
     }
   }
-  app.ticker.add(gameLoop)
+  // --- Frame guard (phase 10, showcase-pass finding) ---
+  // A single uncaught throw from ANY ticker listener cancels Pixi's rAF chain
+  // for good (Ticker._tick re-requests the frame only AFTER update() returns),
+  // leaving a live DOM HUD over a game frozen at tickCount 0. The crash seen in
+  // the wild came out of the FILTER pipeline inside Pixi's OWN render listener,
+  // so wrapping gameLoop alone would not have caught it: take that listener
+  // over and drive the render from inside the guarded frame, so the try/catch
+  // covers the whole frame — logic and render alike.
+  app.ticker.remove(app.render, app)
+  if (import.meta.env.DEV && app.ticker.count !== 0) {
+    // Pixi changed how it registers its render listener: part of the frame is
+    // running unguarded (and, worse, drawing twice). Fail loudly in dev.
+    console.warn('frame guard: unguarded ticker listeners remain', app.ticker.count)
+  }
+  const guardedFrame = guardFrame(
+    (ticker: Ticker) => {
+      gameLoop(ticker)
+      app.render()
+    },
+    {
+      // The post-process is the fragile part of the frame; drop it and play on.
+      // Silent degradation would be a defect of its own — the menu toggle must
+      // not keep claiming "On" over effects that are gone, so the UI is told.
+      onDegrade: () => {
+        crtFailed = true
+        applyCrt()
+        gameBridge.emit('crtUnavailable', true)
+      },
+      // Unrecoverable: the guard has stopped calling the frame, so say so
+      // instead of leaving the player with a silently frozen well.
+      onFatal: (error: unknown) => {
+        gameBridge.emit('rendererFailed', error instanceof Error ? error.message : String(error))
+      },
+    },
+  )
+  app.ticker.add(guardedFrame)
 
   const gameApp: GameApp = {
     app,
@@ -734,7 +778,7 @@ export async function createGameApp(
       // Everything registered above is torn down here: a StrictMode ghost
       // instance with a live commandBridge subscription would act on every
       // uiAction forever (ghost sessions, conflicting bridge events).
-      app.ticker.remove(gameLoop)
+      app.ticker.remove(guardedFrame)
       resizeObserver.disconnect()
       offUiAction()
       offSetMode()

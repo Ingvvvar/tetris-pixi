@@ -9,9 +9,11 @@ const PUBLIC_DIR = fileURLToPath(new URL('./public', import.meta.url))
 
 /**
  * Public-dir files worth precaching; everything else there is incidental.
- * Deliberately NOT a blanket `\.png$`: og.png is a ~200 KB social-preview card
- * that only link scrapers ever fetch (they do not run service workers), so
+ * Deliberately NOT a blanket image match: og.jpg is a ~180 KB social-preview
+ * card that only link scrapers ever fetch (they do not run service workers), so
  * precaching it would cost every installed player that payload for nothing.
+ * It is JPEG, not PNG, for the same reason — scrapers re-fetch it on every
+ * share, and q90 costs a third of the bytes with no visible loss on the card.
  */
 const PRECACHE_PUBLIC = /^(icon-.*\.png|favicon\.svg|manifest\.webmanifest)$/
 
@@ -23,7 +25,7 @@ const PRECACHE_PUBLIC = /^(icon-.*\.png|favicon\.svg|manifest\.webmanifest)$/
  * plus the precached public files), so it changes exactly when the cached
  * release changes — and because it lands inside sw.js, the browser sees a
  * byte-different worker and actually re-runs install/activate. Files shipped but
- * deliberately not precached (og.png) are outside both the hash and the cache:
+ * deliberately not precached (og.jpg) are outside both the hash and the cache:
  * nothing the SW serves depends on them, so they must not force every installed
  * client to re-download the whole precache. The old worker
  * lived in public/ and was copied verbatim, which is precisely why it was never

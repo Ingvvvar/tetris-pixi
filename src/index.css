@@ -289,9 +289,15 @@ body {
   cursor: pointer;
 }
 
-.settings-toggle:hover {
+.settings-toggle:hover:not(:disabled) {
   border-color: var(--neon);
   color: var(--neon);
+}
+
+/* Effects dropped by the renderer (phase 10): visibly inert, not a live "On". */
+.settings-toggle:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
 }
 
 /* --- Mode selector (phase 9): Marathon / Sprint / Ultra tabs on the menu. --- */

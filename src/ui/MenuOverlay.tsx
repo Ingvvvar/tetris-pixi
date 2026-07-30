@@ -11,6 +11,7 @@ interface MenuOverlayProps {
   mode: GameMode
   onSelectMode: (mode: GameMode) => void
   crtEnabled: boolean
+  crtUnavailable: boolean
   onToggleCrt: () => void
 }
 
@@ -29,7 +30,14 @@ const MODE_INFO: Record<GameMode, { name: string; goal: string }> = {
  * The title/hero, the animated gesture onboarding and the attract background
  * (rendered behind this overlay) are the phase-8 CP3 "first 10 seconds".
  */
-export function MenuOverlay({ onPlay, mode, onSelectMode, crtEnabled, onToggleCrt }: MenuOverlayProps) {
+export function MenuOverlay({
+  onPlay,
+  mode,
+  onSelectMode,
+  crtEnabled,
+  crtUnavailable,
+  onToggleCrt,
+}: MenuOverlayProps) {
   // Show the control scheme that matches the INPUT, by pointer type (not screen
   // width): coarse-pointer (touch) devices get the animated gesture onboarding
   // — where swipe-up=hold now lives — desktops get the keyboard reference. Read
@@ -86,7 +94,7 @@ export function MenuOverlay({ onPlay, mode, onSelectMode, crtEnabled, onToggleCr
         </div>
       )}
       <div className="settings-row">
-        <CrtToggle enabled={crtEnabled} onToggle={onToggleCrt} />
+        <CrtToggle enabled={crtEnabled} unavailable={crtUnavailable} onToggle={onToggleCrt} />
         <FullscreenToggle />
       </div>
     </div>

@@ -80,6 +80,19 @@ export interface GameEvents extends Record<string, unknown> {
   timeChanged: number
   /** Fired once when a game ends (phase 9 CP4): the Game Over screen reads it. */
   gameEnded: GameEnded
+  /**
+   * The frame guard dropped the CRT post-process after a render error (phase
+   * 10, render/frameGuard.ts). Always `true` — the filter is not re-applied
+   * this session, so the UI must stop offering the toggle rather than show
+   * "On" over effects that are gone.
+   */
+  crtUnavailable: boolean
+  /**
+   * The frame threw again after degrading and the render loop was stopped: the
+   * game is over for real and the player must be told instead of staring at a
+   * frozen well. Payload is the error message shown in the failure panel.
+   */
+  rendererFailed: string
 }
 
 /**

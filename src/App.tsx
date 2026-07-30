@@ -33,6 +33,11 @@ export default function App() {
   const [muted, setMuted] = useState(false)
   const [tSpin, setTSpin] = useState<TSpinBanner | null>(null)
   const [crtEnabled, setCrtEnabled] = useState(loadCrtEnabled)
+  // The renderer had to drop the CRT post-process after a frame error (phase 10,
+  // render/frameGuard.ts). Session-only and one-way: the effects are gone, so
+  // the toggle must say so instead of reading "On" over nothing — and must not
+  // let the player re-arm the filter that just took the renderer down.
+  const [crtUnavailable, setCrtUnavailable] = useState(false)
   // Mode (phase 9): the menu selects it; App and the orchestrator hold it in
   // sync (a setMode command mirrors this state), so the HUD reads the active
   // game's mode from here and restart keeps it. `time` is the mode timer's
@@ -47,8 +52,13 @@ export default function App() {
   // tetrominoes are dropped and only the static grid remains.
   const reducedMotion = useMemo(() => prefersReducedMotion(), [])
   const crtConfig = useMemo(
-    () => resolveCrt({ enabled: crtEnabled, mobile: isMobileDevice(), reducedMotion }),
-    [crtEnabled, reducedMotion],
+    () =>
+      resolveCrt({
+        enabled: crtEnabled && !crtUnavailable,
+        mobile: isMobileDevice(),
+        reducedMotion,
+      }),
+    [crtEnabled, crtUnavailable, reducedMotion],
   )
 
   useEffect(() => {
@@ -68,6 +78,7 @@ export default function App() {
       gameBridge.on('tSpin', setTSpin),
       gameBridge.on('timeChanged', setTime),
       gameBridge.on('gameEnded', setEnded),
+      gameBridge.on('crtUnavailable', setCrtUnavailable),
     ]
     return () => {
       for (const off of offs) off()
@@ -92,6 +103,7 @@ export default function App() {
   }
 
   const toggleCrt = (): void => {
+    if (crtUnavailable) return // the renderer already refused it this session
     setCrtEnabled((prev) => {
       const next = !prev
       // Persist BEFORE telling the Pixi side, which re-reads the stored value.
@@ -130,6 +142,7 @@ export default function App() {
           mode={mode}
           onSelectMode={selectMode}
           crtEnabled={crtEnabled}
+          crtUnavailable={crtUnavailable}
           onToggleCrt={toggleCrt}
         />
       )}
@@ -138,6 +151,7 @@ export default function App() {
           onResume={() => send('resume')}
           onQuit={() => send('quitToMenu')}
           crtEnabled={crtEnabled}
+          crtUnavailable={crtUnavailable}
           onToggleCrt={toggleCrt}
         />
       )}
